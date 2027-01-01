@@ -326,9 +326,11 @@ class AiTurn {
         if (data['memoryCount'] == null) return;
         _snapshot['memoryCount'] = data['memoryCount'];
       case 'error':
+        if (data['usage'] is Document) _snapshot['usage'] = data['usage'];
         finish('failed', error: data);
         return;
       case 'stopped':
+        if (data['usage'] is Document) _snapshot['usage'] = data['usage'];
         finish(
             data['interruption'] == 'interrupted' ? 'interrupted' : 'stopped');
         return;

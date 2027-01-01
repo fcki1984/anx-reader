@@ -930,7 +930,7 @@ void main() {
             })}\n\ndata: [DONE]\n\n';
     final turn =
         await saveTurn('book-worker', 'I prefer concise explanations.');
-    final n = requests.length;
+    var n = requests.length;
     final staleDefault = await post('ai/chat/stream', {
       ...turn,
       'searchBook': true,
@@ -943,11 +943,15 @@ void main() {
         (await post('ai/chat/stream', {...turn, 'bookAgent': 'worker'}))
             .statusCode,
         400);
-    expect(
-        (await post('ai/chat/stream', {...turn, 'memoryAgent': 'removed'}))
-            .statusCode,
-        400);
-    expect(requests.length, n);
+    // A withdrawn optional extraction route must neither block a normal
+    // reply nor silently send the question to a different memory model.
+    final staleMemory = await saveTurn('disabled-extraction', 'A new question.');
+    replies.add(sse('respond without extracting'));
+    final mainOnly = await post('ai/chat/stream', {...staleMemory, 'memoryAgent': 'removed'});
+    expect(mainOnly.body, contains('event: done'));
+    expect(requests, hasLength(n + 1));
+    expect(requests.last['model'], isNot('worker'));
+    n = requests.length;
     replies.addAll([
       {
         'choices': [

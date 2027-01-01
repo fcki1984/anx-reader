@@ -1,8 +1,8 @@
 import { cloudState, stateChange } from './cloudState';
 import { api, authChangeKey, libraryChangeEvent, libraryStorageKey, requestJson } from './client';
-import type { AiChatMessage, AiSession } from './types';
+import type { AiChatMessage, AiSession, RequestUsage } from './types';
 import { requireScene, sceneEnabled } from './scenePermissions';
-import { summaryBoundary, visibleMessages } from './context';
+import { branchSummary, summaryBoundary, visibleMessages } from './context';
 
 export const compressionDefaults = {
   enabled: false,
@@ -13,16 +13,23 @@ export const compressionDefaults = {
   trigger: 90,
   release: 37.5,
   recent: 6,
-  output: 8192,
-  material: 60000,
-  batch: 8,
+  // An omitted value follows recent. Zero is an explicit opt-out.
+  handoffTurns: undefined as number | undefined,
+  toolRecent: 2,
+  // Zero delegates each budget to the actual model window. Do not
+  // replace a saved library's explicit limits with these defaults.
+  output: 0,
+  material: 0,
+  batch: 0,
   retries: 2,
   timeout: 600,
   concurrency: 1,
+  coldAfter: 30,
+  coldTrigger: 45,
   recall: false,
   template: '',
 };
-export type CompressionOptions = typeof compressionDefaults & { coldAfter?: number; coldTrigger?: number };
+export type CompressionOptions = typeof compressionDefaults;
 export const compressionKey = () => libraryStorageKey('autoCompact-v1');
 const key = compressionKey;
 const resultKey = (id: string) => libraryStorageKey('autoCompact-result-v1.' + id);
@@ -44,6 +51,7 @@ export function compressionOptions(): CompressionOptions {
       enabled: data?.enabled === true,
       recall: data?.recall === true,
       useConversation: data?.useConversation === true,
+      handoffTurns: data?.handoffTurns ?? undefined,
     };
   } catch {
     return { ...compressionDefaults };
@@ -66,7 +74,56 @@ export type CompressionModel = {
 type Checkpoint = NonNullable<AiSession['contextSummary']>;
 // A saved checkpoint belongs to a single, already committed answer. No
 // transcript or in-progress network job is copied to another browser.
-type Result = {
+export type CompressionUsage = RequestUsage & {
+  requestCount?: number;
+  requests?: (RequestUsage & { request: number })[];
+};
+export type CompressionDecision = {
+  stage: 'before' | 'after' | 'manual';
+  action: 'prepared' | 'applied' | 'deferred' | 'skipped' | 'failed';
+  reason:
+    | 'idle'
+    | 'trigger'
+    | 'window'
+    | 'below'
+    | 'warm'
+    | 'no_history'
+    | 'busy'
+    | 'unavailable'
+    | 'unchanged'
+    | 'manual'
+    | 'failed'
+    | 'model_length'
+    | 'partial';
+  beforeTokens?: number;
+  afterTokens?: number;
+  windowTokens?: number;
+  triggerTokens?: number;
+  targetTokens?: number;
+  reservedTokens?: number;
+  cacheReadTokens?: number;
+  inputTokens?: number;
+  idleMinutes?: number;
+  throughId?: string;
+  requests?: number;
+  usage?: CompressionUsage;
+};
+export type CompressionReceipt = {
+  decisions?: CompressionDecision[];
+  handoff?: { throughId: string; used: boolean; remaining: number; partial?: boolean };
+  toolCompaction?: {
+    covered: number;
+    retained: number;
+    summarized?: number;
+    notShorter?: number;
+    requests?: number;
+    failed?: boolean;
+    prefixRequests?: number;
+    evidenceOutsideWindow?: boolean;
+    usage?: CompressionUsage;
+  };
+};
+type Result = CompressionReceipt & {
   revision: number;
   messageId: string;
   sessionStamp: string;
@@ -78,7 +135,6 @@ type Result = {
   reason?: 'cold' | 'before' | 'after';
   applied?: 'cold' | 'before';
   partial?: boolean;
-  toolCompaction?: { covered: number; retained: number };
 };
 function resultFor(id: string): Result | undefined {
   try {
@@ -121,9 +177,16 @@ export function compressionPaused(id: string) {
 }
 function turnResult(session: AiSession, tip?: number) {
   const result = resultFor(session.id);
-  if (!result || result.revision !== session.revision ||
-      result.messageId !== session.messages[tip ?? session.messages.length - 1]?.id) return;
-  if (result.checkpoint && summaryBoundary(visibleMessages(session.messages, tip), result.checkpoint) < 0) return;
+  const activeTip = tip ?? session.activeTip ?? session.messages.length - 1;
+  if (!result || result.revision !== session.revision || result.messageId !== session.messages[activeTip]?.id)
+    return;
+  if (result.checkpoint) {
+    const path = visibleMessages(session.messages, activeTip);
+    const candidate = summaryBoundary(path, result.checkpoint);
+    // The hub only adopts checkpoints that advance this branch. A stale
+    // result must never replace a newer summary in the next question.
+    if (candidate < 0 || candidate <= summaryBoundary(path, branchSummary(session, path))) return;
+  }
   return result;
 }
 export function compressionStatus(session: AiSession, tip?: number) {
@@ -243,26 +306,29 @@ export async function requestCompression(
   active.set(sessionId, task);
   changed();
   try {
-    const result = await requestJson<{ ok: boolean; skipped?: boolean; throughId: string; summary: string }>(
-      '/api/ai/compress',
-      {
-        method: 'POST',
-        signal: controller.signal,
-        body: JSON.stringify({
-          sessionId,
-          revision,
-          tip,
-          job,
-          settings,
-          providerId: model?.providerId,
-          model: model?.model,
-          configRevision: model?.configRevision,
-          rebuild: !auto && model?.rebuild === true,
-          automatic: !!auto,
-          ...auto,
-        }),
-      },
-    );
+    const result = await requestJson<{
+      ok: boolean;
+      skipped?: boolean;
+      throughId: string;
+      summary: string;
+      decision?: CompressionDecision;
+    }>('/api/ai/compress', {
+      method: 'POST',
+      signal: controller.signal,
+      body: JSON.stringify({
+        sessionId,
+        revision,
+        tip,
+        job,
+        settings,
+        providerId: model?.providerId,
+        model: model?.model,
+        configRevision: model?.configRevision,
+        rebuild: !auto && model?.rebuild === true,
+        automatic: !!auto,
+        ...auto,
+      }),
+    });
     if (controller.signal.aborted || !task.valid()) throw new Error('压缩已取消。');
     return result;
   } finally {
@@ -294,11 +360,24 @@ export function consumePreparedSummary(id: string, revision?: number) {
 export function recalledTurns(sessionId: string, messages: AiChatMessage[]) {
   const match = resultFor(sessionId);
   if (!Array.isArray(match?.recalled) || match.messageId !== messages.at(-1)?.id) return [];
+  const positions = new Map(messages.map((m, i) => [m.id, i]));
+  const seen = new Set<string>();
   return match.recalled.flatMap((pair) => {
     if (!Array.isArray(pair) || pair.length !== 2) return [];
     const [question, answer] = pair;
-    const i = messages.findIndex((m) => m.id === question && m.role === 'user');
-    if (i < 0 || messages[i + 1]?.id !== answer || messages[i + 1].role !== 'assistant') return [];
+    const i = positions.get(question);
+    if (
+      i == null ||
+      seen.has(question) ||
+      messages[i].internal ||
+      messages[i].role !== 'user' ||
+      messages[i + 1]?.id !== answer ||
+      messages[i + 1].role !== 'assistant' ||
+      messages[i + 1].internal ||
+      messages[i + 1].interruption
+    )
+      return [];
+    seen.add(question);
     return [{ question: messages[i], answer: messages[i + 1] }];
   });
 }
@@ -334,12 +413,10 @@ export function compressionTurn(sessionId: string, model: CompressionModel, ques
         sessionStamp: sessionStamp(sessionId),
       };
       if (recall && Array.isArray(answer.recalled)) {
-        const ids = answer.recalled
-          .filter(
-            (pair): pair is string[] =>
-              Array.isArray(pair) && pair.length === 2 && pair.every((s) => typeof s === 'string'),
-          )
-          .slice(0, 3);
+        const ids = answer.recalled.filter(
+          (pair): pair is string[] =>
+            Array.isArray(pair) && pair.length === 2 && pair.every((s) => typeof s === 'string'),
+        );
         if (ids.length) snapshot.recalled = ids;
       }
       if (snapshot.recalled) putResult(sessionId, snapshot);

@@ -4,6 +4,7 @@ import { api, authChangeKey, libraryChangeEvent, libraryStorageKey } from '../ap
 import {
   cancelCompression,
   compressionDefaults,
+  compressionOptions,
   compressionPaused,
   compressionStatus,
   compressionTurn,
@@ -16,7 +17,13 @@ import {
 } from '../api/compaction';
 import type { AiSession, CloudServicesConfig } from '../api/types';
 import { canCompress, compressionRoute, compressionSize, firstRequestInput } from '../api/compactionView';
-import { clearBranchSummary, compressBranch, modelContext, visibleMessages } from '../api/context';
+import {
+  branchSummary,
+  clearBranchSummary,
+  compressBranch,
+  modelContext,
+  visibleMessages,
+} from '../api/context';
 
 const session: AiSession = {
   id: 'chat',
@@ -36,7 +43,10 @@ it('uses the first context window instead of summing every tool request', () => 
   const usage = {
     inputTokens: 11000,
     requestCount: 2,
-    requests: [{ request: 1, inputTokens: 4300 }, { request: 2, inputTokens: 6700 }],
+    requests: [
+      { request: 1, inputTokens: 4300 },
+      { request: 2, inputTokens: 6700 },
+    ],
   };
   expect(firstRequestInput(usage)).toBe(4300);
   expect(firstRequestInput({ ...usage, firstInputTokens: 4200 })).toBe(4200);
@@ -63,7 +73,7 @@ it('main answer resolves while the compressor is pending, then the exact revisio
     calls.push(url);
     const body = JSON.parse(String(init.body));
     if (url.endsWith('/stream')) {
-      expect(body.recall).toEqual({ release: 37.5, material: 60000 });
+      expect(body.recall).toEqual({ release: 37.5, material: 0 });
       return new Response('event: done\ndata: ' + JSON.stringify(receipt) + '\n\n');
     }
     expect(body).toMatchObject({
@@ -292,11 +302,17 @@ it('clear is conditional on a matching assistant boundary and leaves other branc
   expect(modelContext(sibling, source.contextSummary)).toEqual(modelContext(sibling));
   expect(modelContext(sibling, { throughId: 'second', text: 'invalid' })).toEqual(modelContext(sibling));
   await expect(clearBranchSummary(source, 3)).rejects.toThrow('stale');
-  expect(write).toHaveBeenCalledWith('chat', { ...source, contextSummary: null });
+  expect(write).toHaveBeenCalledWith('chat', { ...source, activeTip: 3, contextSummary: null });
   expect(source.contextSummary.text).toBe('private');
   expect(source.messages).toHaveLength(5);
   expect(canCompress(sibling)).toBe(true);
-  expect(canCompress(sibling.slice(2))).toBe(false);
+  expect(canCompress(sibling.slice(2))).toBe(true);
+  expect(canCompress(sibling.slice(2, 3))).toBe(false);
+  expect(canCompress([sibling[2], { ...sibling[3], interruption: 'stopped' }])).toBe(false);
+  expect(canCompress([...sibling.slice(2), { ...sibling[3], id: 'later', interruption: 'stopped' }])).toBe(
+    false,
+  );
+  expect(canCompress([...sibling, { ...sibling[3], id: 'later', interruption: 'stopped' }])).toBe(true);
   expect(compressionSize(sibling, { throughId: 'first', text: 'abc中🚂' })).toBe(27);
 });
 
@@ -328,7 +344,7 @@ it('clears only a saved summary when browser storage is full and still invalidat
     throw new DOMException('storage full', 'QuotaExceededError');
   });
   await clearBranchSummary(source, 3);
-  expect(write).toHaveBeenCalledWith('chat', { ...source, contextSummary: null });
+  expect(write).toHaveBeenCalledWith('chat', { ...source, activeTip: 3, contextSummary: null });
   await clearBranchSummary(session, 3);
   expect(write).toHaveBeenCalledOnce();
   expect(cloudState.getItem(libraryStorageKey('autoCompact-session-v1.chat'))).toMatch(/^active\.clear\./);
@@ -373,6 +389,91 @@ it('shows the scene or explicit compression model and the separate conversation 
   expect(compressionRoute(config, {}, { ...select, target: '["other","openai"]' }).model).toBeUndefined();
 });
 
+it('keeps auto compression opt-in and explicit older budgets intact while new settings follow the model', () => {
+  expect(compressionOptions()).toMatchObject({
+    enabled: false,
+    recall: false,
+    release: 37.5,
+    recent: 6,
+    material: 0,
+    batch: 0,
+    output: 0,
+  });
+  const saved = {
+    ...compressionDefaults,
+    enabled: true,
+    material: 60000,
+    batch: 8,
+    output: 8192,
+    release: 16.25,
+  };
+  cloudState.setItem(libraryStorageKey('autoCompact-v1'), JSON.stringify(saved));
+  expect(compressionOptions()).toEqual(saved);
+});
+
+it('omits an inherited handoff window and keeps explicit zero and independent overrides', () => {
+  const key = libraryStorageKey('autoCompact-v1');
+  for (const handoffTurns of [undefined, 0, 27, undefined]) {
+    saveCompression({ ...settings, recent: 15, handoffTurns });
+    const saved = JSON.parse(cloudState.getItem(key)!);
+    expect(Object.hasOwn(saved, 'handoffTurns')).toBe(handoffTurns !== undefined);
+    expect(compressionOptions().handoffTurns).toBe(handoffTurns);
+    expect(compressionOptions().recent).toBe(15);
+  }
+});
+
+it('selects the most recent valid summary on the actual path and clears only the viewed tip', async () => {
+  const shared = { throughId: 'first', text: 'summary across forks' };
+  const main = { throughId: 'last', text: 'main answer' };
+  const other = { throughId: 'sibling', text: 'different answer' };
+  const saved = {
+    ...session,
+    activeTip: 3,
+    contextSummary: main,
+    contextSummaries: [
+      other,
+      shared,
+      { throughId: 'second', text: 'question' },
+      { throughId: 'last', text: '' },
+    ],
+  };
+  const left = visibleMessages(saved.messages, 3);
+  const right = visibleMessages(saved.messages, 4);
+  expect(branchSummary(saved, left)).toEqual(main);
+  expect(branchSummary(saved, right)).toEqual(other);
+  expect(branchSummary(saved, left.slice(0, -1))).toEqual(shared);
+  expect(branchSummary(saved, right.slice(0, 1))).toBeUndefined();
+  expect(
+    branchSummary(saved, [...right.slice(0, -1), { ...right.at(-1)!, interruption: 'stopped' }]),
+  ).toEqual(shared);
+  expect(branchSummary(saved, [...right.slice(0, -1), { ...right.at(-1)!, content: '  ' }])).toEqual(shared);
+  expect(branchSummary({ ...saved, contextSummaries: undefined }, right)).toBeUndefined();
+  expect(modelContext(right, branchSummary(saved, right))).toEqual([
+    { role: 'user', content: '上文摘要\ndifferent answer' },
+  ]);
+  const write = vi.spyOn(api, 'upsertAiSession').mockResolvedValue({ ok: true, seq: 43, session });
+  await clearBranchSummary(saved, 4);
+  expect(write).toHaveBeenCalledWith('chat', expect.objectContaining({ activeTip: 4, contextSummary: null }));
+  expect(saved.contextSummary).toEqual(main);
+});
+
+it('does not drop a valid recalled pair after the third hit on a legacy completion', () => {
+  saveCompression({ ...settings, enabled: false });
+  const pairs = Array.from({ length: 11 }, (_, i) => ['q' + i, 'a' + i]);
+  const messages = pairs.flatMap(([q, a]) => [
+    { role: 'user' as const, id: q, content: 'question' },
+    { role: 'assistant' as const, id: a, content: 'answer' },
+  ]);
+  compressionTurn('chat', {}).done({
+    ...receipt,
+    messageId: 'a10',
+    recalled: [...pairs.slice(0, 10), ['q1', 'a2']],
+  });
+  expect(recalledTurns('chat', messages).map((pair) => pair.answer.id)).toEqual(
+    pairs.slice(0, 10).map((p) => p[1]),
+  );
+});
+
 it('leaves managed reports to the hub before and after the completion event, including reports without a checkpoint', async () => {
   saveCompression(settings);
   const compressor = vi.spyOn(api, 'compressAiContext').mockResolvedValue(result);
@@ -399,6 +500,10 @@ it('leaves managed reports to the hub before and after the completion event, inc
   cloudState.setItem(key, JSON.stringify({ ...report, checkpoint }));
   consumePreparedSummary('chat', 42);
   expect(preparedSummary(session, 3)).toEqual(checkpoint);
+  for (const throughId of ['first', 'last']) {
+    const saved = { ...session, activeTip: 3, contextSummaries: [{ throughId, text: '已采纳' }] };
+    expect(preparedSummary(saved)).toBeUndefined();
+  }
   expect(compressionStatus(session, 4).report).toBeUndefined();
   expect(compressionStatus({ ...session, revision: 43 }, 3).report).toBeUndefined();
   const stampKey = libraryStorageKey('autoCompact-session-v1.chat');
@@ -415,9 +520,10 @@ it('leaves managed reports to the hub before and after the completion event, inc
 
 it('does not resubmit a managed turn or write recall while waiting for the cloud notification', async () => {
   saveCompression(settings);
-  const fetcher = vi.fn(async () => new Response(
-    'event: done\ndata: ' + JSON.stringify({ ...receipt, managedCompression: true }) + '\n\n',
-  ));
+  const fetcher = vi.fn(
+    async () =>
+      new Response('event: done\ndata: ' + JSON.stringify({ ...receipt, managedCompression: true }) + '\n\n'),
+  );
   vi.stubGlobal('fetch', fetcher);
   await api.streamAiChat(
     { sessionId: 'chat', revision: 41, messages: [{ role: 'user', content: 'question' }] },

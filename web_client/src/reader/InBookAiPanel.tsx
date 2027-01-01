@@ -49,7 +49,7 @@ import { editedSelection, selectionPreview } from '../api/selectionSource';
 import { originalLocation } from '../api/readingOrigin';
 import { encodePdfPageCfi } from './locators';
 import type { ReadingVisit } from './readingVisit';
-import { modelContext } from '../api/context';
+import { branchSummary, modelContext } from '../api/context';
 import type { AiChatMessage, AiCitation, AiSession, AiTurn } from '../api/types';
 
 interface InBookAiPanelProps {
@@ -624,7 +624,7 @@ function BookConversation({
       const sessionWrite = retry ? undefined : {
         ...current,
         id: sessionId,
-        ...(checkpoint ? { contextSummary: checkpoint } : {}),
+        contextSummary: checkpoint ?? branchSummary(current, requested),
         messages: nextMessages,
         ...(resend ? { editMessageId: resend.source.id } : {}),
         continueFrom: tip ?? messages.length - 1,
@@ -660,7 +660,7 @@ function BookConversation({
           currentCfi: origin?.currentCfi,
           fileSha256,
           utcOffsetMinutes: -new Date().getTimezoneOffset(),
-          messages: modelContext(requested, checkpoint ?? current?.contextSummary),
+          messages: modelContext(requested, checkpoint ?? branchSummary(current, requested)),
           pinnedReferences: refs.pinIds,
           sendImage: resend ? resend.image : !!attachment.upload,
           pdfImagePage,
@@ -932,7 +932,7 @@ function BookConversation({
               </select>
             </div>
           )}
-          <TurnNavigator scroll={scroll} messages={displayedMessages} />
+          <TurnNavigator scroll={scroll} messages={displayedMessages} summary={branchSummary(current, displayedMessages)} />
         </div>
         {current ? (
           <ChatMore key={sessionId}>
@@ -965,7 +965,7 @@ function BookConversation({
               disabled={turnBusy || compressing || role.pending}
               onSelect={branches.select}
             />
-            <SessionCompression
+            <SessionCompression jump={scroll.jump}
               key={'compress-' + current.id}
               session={current}
               tip={tip}
@@ -1002,7 +1002,7 @@ function BookConversation({
       {display.failed && (
         <small role="alert" className="px-3">未能保存显示设置，请重新连接云库后核对。</small>
       )}
-      <RecalledTurns sessionId={sessionId} messages={displayedMessages} />
+      <RecalledTurns jump={scroll.jump} sessionId={sessionId} messages={displayedMessages} />
       {notice && (
         <small className="block px-4 py-1" role="status">
           {notice}
@@ -1024,6 +1024,9 @@ function BookConversation({
               generating={streaming || !!background.live}
               book
               message={m}
+              after={background.after.get(m.id)}
+              messages={displayedMessages}
+              jump={scroll.jump}
               imagePreview={attachment.preview(sessionId, m.id)}
               onJumpCitation={(citation) => showCitation(m, citation, displayedMessages[index - 1])}
               onPick={

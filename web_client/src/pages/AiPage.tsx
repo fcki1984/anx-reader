@@ -46,7 +46,7 @@ import { api, ApiError, libraryStorageKey } from '../api/client';
 import { aiTabChoice, globalChat, rememberAiTab } from '../api/sessionChoice';
 import { editedSelection, selectionPreview } from '../api/selectionSource';
 import { originalLocation } from '../api/readingOrigin';
-import { modelContext } from '../api/context';
+import { branchSummary, modelContext } from '../api/context';
 import { rememberConversation } from '../reader/readerReturn';
 import { readable } from '../utils/shelf';
 import type { AiChatMessage, AiCitation, AiSession, CloudBook } from '../api/types';
@@ -711,7 +711,7 @@ function Conversation() {
         bookKey: selectedBookKey || null,
         scope,
         roleId,
-        ...(checkpoint ? { contextSummary: checkpoint } : {}),
+        contextSummary: checkpoint ?? branchSummary(activeSession, requested),
         messages: nextMessages,
         ...(resend ? { editMessageId: resend.source.id } : {}),
         continueFrom: tip ?? (activeSession?.messages ?? []).length - 1,
@@ -738,7 +738,7 @@ function Conversation() {
           chapterHref: resend ? origin?.chapterHref : quote?.href,
           chapterTitle: resend ? origin?.chapterTitle : quote?.chapter,
           revision: activeSession?.revision,
-          messages: modelContext(requested, checkpoint ?? activeSession?.contextSummary),
+          messages: modelContext(requested, checkpoint ?? branchSummary(activeSession, requested)),
           selectedText: resend ? edited?.text : quote?.text,
           selectedCfi: resend ? edited?.locator : quote?.cfi,
           selectedChapter: resend ? edited?.chapter : quote?.chapter,
@@ -985,7 +985,7 @@ function Conversation() {
           >
             {activeSession?.customTitle || activeSession?.title || '新对话'}
           </strong>
-          <TurnNavigator scroll={scroll} messages={displayedMessages} />
+          <TurnNavigator scroll={scroll} messages={displayedMessages} summary={branchSummary(activeSession, displayedMessages)} />
           <ChatFontButtons display={display} />
           {activeSession && (
             <ChatMore key={activeSessionId}>
@@ -1011,7 +1011,7 @@ function Conversation() {
                 disabled={turnBusy || compressing || role.pending}
                 onSelect={branches.select}
               />
-              <SessionCompression
+              <SessionCompression jump={scroll.jump}
                 key={'compress-' + activeSession.id}
                 session={activeSession}
                 tip={tip}
@@ -1066,7 +1066,7 @@ function Conversation() {
             )}
           </small>
         )}
-        <RecalledTurns sessionId={activeSessionId} messages={displayedMessages} />
+        <RecalledTurns jump={scroll.jump} sessionId={activeSessionId} messages={displayedMessages} />
         {notice && (
           <small className="block px-4 py-1" role="status">
             {notice}
@@ -1106,6 +1106,9 @@ function Conversation() {
                     <ChatBubble
                       key={JSON.stringify([activeSessionId, view.rowKey(m.id)])}
                       message={m}
+                      after={background.after.get(m.id)}
+                      messages={displayedMessages}
+                      jump={scroll.jump}
                       imagePreview={attachment.preview(activeSessionId, m.id)}
                       versions={branches.picker(m)}
                       retryable={view.retry === m.id}

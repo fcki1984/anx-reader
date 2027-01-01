@@ -469,6 +469,18 @@ export interface ToolReceipt {
   originalPage?: boolean;
 }
 
+export interface GenerationSettings {
+  protocol: 'responses' | 'openai' | 'anthropic' | 'gemini';
+  window: number;
+  temperature?: number;
+  temperatureRejected?: boolean;
+  reportedTemperature?: number;
+  maxOutputTokens?: number;
+  automatic?: boolean;
+  cacheKeySent?: boolean;
+  cacheKeyRejected?: boolean;
+}
+
 export interface RequestUsage {
   inputTokens?: number;
   outputTokens?: number;
@@ -517,7 +529,12 @@ export interface AiChatMessage {
     firstCacheReadTokens?: number;
     lastInputTokens?: number;
     lastOutputTokens?: number;
-    requests?: (RequestUsage & { request: number })[];
+    lastCacheReadTokens?: number;
+    trimmedMessages?: number;
+    outputLimited?: boolean;
+    contextLimited?: boolean;
+    compaction?: import('./compaction').CompressionReceipt;
+    requests?: (RequestUsage & { request: number; generation?: GenerationSettings })[];
     searchRequests?: (RequestUsage & {
       request: number;
       task: 'book' | 'additional' | 'web';
@@ -555,6 +572,7 @@ export interface AiSession {
   roleId?: string;
   revision?: number;
   readOnly?: boolean;
+  contextSummaries?: { throughId: string; text: string }[];
   contextSummary?: { throughId: string; text: string } | null;
   scope?: string;
   messages: AiChatMessage[];
@@ -582,6 +600,10 @@ export interface TurnAssistanceRequest {
 }
 
 export interface AiTurn {
+  /** Failed attempts without a persisted answer still have billable calls. */
+  usage?: AiChatMessage['usage'];
+  /** Post-response work is recorded against this particular answer. */
+  compaction?: import('./compaction').CompressionReceipt;
   assistance?: { suggestions?: string[]; unavailable?: ('title' | 'followUp')[] };
   draftConsumed?: boolean;
   session?: AiSession;

@@ -5,6 +5,19 @@ import 'package:anx_sync_core/chat_transcript.dart' show estimateChatTokens;
 
 import '../db/cloud_database.dart';
 
+/// A malformed pause flag is not permission to transmit or rewrite an item.
+/// Other records remain independently usable.
+Map<String, dynamic>? memoryFlags(Object? raw) {
+  if (raw == null) return const {};
+  try {
+    final value = jsonDecode(raw as String);
+    if (value is Map<String, dynamic> && value['paused'] is bool?) return value;
+  } on FormatException {
+    return null;
+  }
+  return null;
+}
+
 /// Personal memory is independent of permission to manage it. Never upgrade
 /// legacy extraction-only consent to permission to share the whole library.
 class MemoryAccess {
@@ -12,6 +25,7 @@ class MemoryAccess {
   final CloudDatabase db;
   final String? session;
   int? _settingsRevision;
+  String? _consent;
 
   Map _settings(Object? raw) {
     if (raw == null) return const {};
@@ -22,6 +36,7 @@ class MemoryAccess {
 
   bool allowed({
     required bool attach,
+    bool extraction = false,
     String? webExtractionRules,
     String? webExtractionRoute,
   }) {
@@ -34,7 +49,10 @@ class MemoryAccess {
       // Re-enabling after a revocation authorizes new turns only.
       final revision = row?['revision'] as int? ?? 0;
       _settingsRevision ??= revision;
-      if (revision != _settingsRevision) return false;
+      if (extraction && revision != _settingsRevision) return false;
+      final consent = db.getMeta('memory_consent_revision');
+      _consent ??= consent;
+      if (_consent != consent) return false;
       // Until the reader explicitly changes the global switch, respect old
       // refusals. An old single-chat grant can never enable sharing.
       if (session != null && global['scope'] != 'global') {
@@ -75,11 +93,8 @@ class MemoryAccess {
           jsonDecode(row['payload_json'] as String) as Map);
       if (versions.pending || versions.deleted || versions.visible == null)
         continue;
-      final state = row['state_value'];
-      if (state != null) {
-        final flags = jsonDecode(state as String);
-        if (flags is! Map || flags['paused'] == true) continue;
-      }
+      final flags = memoryFlags(row['state_value']);
+      if (flags == null || flags['paused'] == true) continue;
       final data = jsonDecode(versions.visible!);
       if (data is Map &&
           data['text'] is String &&

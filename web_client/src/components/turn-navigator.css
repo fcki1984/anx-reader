@@ -1,0 +1,65 @@
+.anx-turn-controls {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+.anx-turn-pages {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+.anx-turn-pages button,
+.anx-turn-matches > div > button,
+.anx-turn-overview button {
+  min-height: 36px;
+  padding: 2px 6px;
+  border-radius: 9px;
+  color: var(--anx-primary);
+}
+.anx-turn-pages button {
+  background-color: var(--anx-surface-container);
+}
+.anx-turn-overview {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px;
+  padding: 4px;
+  font-size: 12px;
+  color: var(--anx-on-surface-variant);
+}
+.anx-turn-nav .anx-turn-matches {
+  display: grid;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-auto-rows: max-content;
+  gap: 2px;
+}
+.anx-turn-matches > div {
+  display: flex;
+  align-items: center;
+}
+.anx-turn-matches > .anx-turn-question {
+  grid-column: 1;
+}
+.anx-turn-matches > .anx-turn-wide {
+  grid-column: 1 / -1;
+}
+.anx-turn-matches mark {
+  background: var(--anx-primary);
+  color: var(--anx-on-primary);
+  border-radius: 3px;
+}
+::highlight(anx-turn-hit) {
+  background-color: var(--anx-primary);
+  color: var(--anx-on-primary);
+}
+@media (max-width: 400px) {
+  .anx-turn-controls select {
+    font-size: 13px;
+  }
+  .anx-turn-pages button {
+    padding-inline: 1px;
+  }
+}

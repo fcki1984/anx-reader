@@ -1,5 +1,5 @@
 import { sessionsRemoved } from '../api/sessionChoice';
-import { memoryEvent, settingsKey } from '../api/personalMemory';
+import { memoryEvent, memorySettings } from '../api/personalMemory';
 import { cloudState } from '../api/cloudState';
 import { useMemo, useState, useSyncExternalStore, type ReactNode, type SetStateAction } from 'react';
 import { libraryStorageKey } from '../api/client';
@@ -179,6 +179,12 @@ function snapshot(key: string) {
   } catch {
     return '';
   }
+}
+// Only consent changes invalidate a pending question. Extraction preferences
+// are resolved independently after the cloud state has finished flushing.
+function memoryGrant() {
+  const { enabled, attachAll, scope } = memorySettings();
+  return JSON.stringify([enabled === true, attachAll === true, scope]);
 }
 function parse(value: string): Choices {
   try {
@@ -439,7 +445,7 @@ export function useToolPermissions(session: string, context: Context) {
   const key = chatKey(session);
   const shared = useSyncExternalStore(subscribe, () => snapshot(defaultsKey()));
   const defaults = parse(shared);
-  const memorySource = useSyncExternalStore(subscribe, () => snapshot(settingsKey()));
+  const memorySource = useSyncExternalStore(subscribe, memoryGrant);
   const saved = useSyncExternalStore(subscribe, () => (session ? snapshot(key) : '{}'));
   const source = { key, defaults: shared, saved };
   const [seen, setSeen] = useState(source);
@@ -495,7 +501,7 @@ export function useToolPermissions(session: string, context: Context) {
       saved: id ? snapshot(destination.key) : '{}',
     });
     return !using.some(tool => revoked(tool) || (context.thought && revoked(thoughtKey(tool)))) &&
-      memorySource === snapshot(settingsKey());
+      memorySource === memoryGrant();
   };
   // Retrying a posted invitation must neither borrow nor consume another
   // draft's checkboxes. A targeted retry asks again for just its failed tools.

@@ -28,19 +28,43 @@ export function conversationChange(before: AiChatMessage[], after: AiChatMessage
   if (before === after) return 'metadata';
   const oldPath = visibleMessages(before);
   const nextPath = visibleMessages(after);
-  if (!oldPath.every((m, i) => {
-    const next = nextPath[i];
-    return next && m.id === next.id && m.role === next.role && m.content === next.content;
-  })) return 'branch';
+  if (
+    !oldPath.every((m, i) => {
+      const next = nextPath[i];
+      return next && m.id === next.id && m.role === next.role && m.content === next.content;
+    })
+  )
+    return 'branch';
   return oldPath.length === nextPath.length ? 'metadata' : 'continued';
 }
 
 // A compression is a view over the transcript. A missing boundary means that
 // the transcript has changed, so fall back to all messages.
+function completeAnswer(row: AiChatMessage) {
+  return row.role === 'assistant' && !row.internal && !row.interruption && !!row.content.trim();
+}
+
 export function summaryBoundary(messages: AiChatMessage[], summary?: AiSession['contextSummary']) {
   return typeof summary?.text === 'string' && summary.text.trim()
-    ? messages.findIndex((m) => m.role === 'assistant' && m.id === summary.throughId)
+    ? messages.findIndex((m) => m.id === summary.throughId && completeAnswer(m))
     : -1;
+}
+
+// A historical link can show a different branch without changing the saved
+// active tip. Match summary boundaries to that exact visible path.
+export function branchSummary(session: AiSession | null | undefined, messages: AiChatMessage[]) {
+  if (!session) return;
+  const summaries = new Map<string, NonNullable<AiSession['contextSummary']>>();
+  const history = Array.isArray(session.contextSummaries) ? session.contextSummaries : [];
+  for (const summary of [...history, session.contextSummary]) {
+    if (summary?.throughId && typeof summary.text === 'string' && summary.text.trim())
+      summaries.set(summary.throughId, summary);
+  }
+  if (!summaries.size) return;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const row = messages[i];
+    if (summaries.has(row.id) && completeAnswer(row)) return summaries.get(row.id);
+  }
 }
 
 export function modelContext(messages: AiChatMessage[], summary?: AiSession['contextSummary']) {
@@ -61,25 +85,21 @@ export function modelContext(messages: AiChatMessage[], summary?: AiSession['con
 // conditional write. A concurrent reply must never be overwritten.
 export async function compressBranch(session: AiSession, tip?: number, model?: CompressionModel) {
   const valid = compressionGuard(session.id);
-  const res = await api.compressAiContext(
-    session.id,
-    session.revision ?? 0,
-    tip ?? session.messages.length - 1,
-    undefined,
-    model,
-  );
+  const activeTip = tip ?? session.activeTip ?? session.messages.length - 1;
+  const res = await api.compressAiContext(session.id, session.revision ?? 0, activeTip, undefined, model);
   if (!valid()) throw new Error('压缩已取消。');
   const contextSummary = { throughId: res.throughId, text: res.summary };
-  if (summaryBoundary(visibleMessages(session.messages, tip), contextSummary) < 0)
+  if (summaryBoundary(visibleMessages(session.messages, activeTip), contextSummary) < 0)
     throw new Error('未生成此分支的有效摘要，保留原文。');
-  const saved = await api.upsertAiSession(session.id, { ...session, contextSummary });
+  const saved = await api.upsertAiSession(session.id, { ...session, activeTip, contextSummary });
   if (valid()) consumePreparedSummary(session.id, session.revision);
-  return saved;
+  return { ...saved, decision: res.decision };
 }
 
 export async function clearBranchSummary(session: AiSession, tip?: number) {
-  const saved = summaryBoundary(visibleMessages(session.messages, tip), session.contextSummary) >= 0;
+  const activeTip = tip ?? session.activeTip ?? session.messages.length - 1;
+  const saved = branchSummary(session, visibleMessages(session.messages, activeTip));
   resetSessionCompression(session.id);
   await cloudState.flush();
-  if (saved) return api.upsertAiSession(session.id, { ...session, contextSummary: null });
+  if (saved) return api.upsertAiSession(session.id, { ...session, activeTip, contextSummary: null });
 }

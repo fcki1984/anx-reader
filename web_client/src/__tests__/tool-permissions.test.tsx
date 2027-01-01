@@ -3,7 +3,8 @@ import { cloudState, resetCloudState } from '../api/cloudState';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { libraryStorageKey } from '../api/client';
+import { api, libraryStorageKey } from '../api/client';
+import { memoryDefaults, settingsKey } from '../api/personalMemory';
 import type { AiProviderConfig, CloudServicesConfig } from '../api/types';
 import { conversationTools } from '../components/ReadingTools';
 import { useToolPermissions, type ToolPermissions } from '../components/ToolPermissions';
@@ -130,6 +131,48 @@ it('a library denial overrides saved or draft choices and thoughts never inherit
     });
     expect(state.allOff).toBe(true);
     expect(state.options.searchBook).toBe(false);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('accepts updated extraction rules while rechecking all memory grants before dispatch', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const root = createRoot(document.createElement('main'));
+  const calls: Record<string, unknown>[] = [];
+  vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
+    expect(path).toBe('/api/ai/chat/stream');
+    calls.push(JSON.parse(String(init.body)));
+    return new Response('event: done\ndata: {"text":"saved"}\n\n');
+  });
+  const granted = { ...memoryDefaults, enabled: true, attachAll: true, scope: 'global' };
+  cloudState.setItem(settingsKey(), JSON.stringify(granted));
+  let state!: ToolPermissions;
+  function Reader() {
+    state = useToolPermissions('test', {});
+    return null;
+  }
+  try {
+    act(() => root.render(<Reader />));
+    const pending = {
+      sessionId: 'test',
+      revision: 4,
+      verifyTools: state.options.verifyTools,
+      memoryDefaultRoute: JSON.stringify(['p', 'fast', provider.baseUrl, 'responses']),
+      messages: [{ role: 'user', content: 'Synthetic question' }],
+    };
+    const newRules = { ...granted, rules: '合成规则', effort: 'high', route: 'default' };
+    cloudState.setItem(settingsKey(), JSON.stringify(newRules));
+    await api.streamAiChat(pending, {});
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ memoryEnabled: true, memoryRules: '合成规则' });
+    for (const change of [{ enabled: false }, { attachAll: false }, { scope: '' }]) {
+      cloudState.setItem(settingsKey(), JSON.stringify({ ...newRules, ...change }));
+      await expect(api.streamAiChat(pending, {})).rejects.toThrow('权限已变化');
+    }
+    cloudState.setItem(settingsKey(), 'unreadable');
+    await expect(api.streamAiChat(pending, {})).rejects.toThrow('权限已变化');
+    expect(calls).toHaveLength(1);
   } finally {
     act(() => root.unmount());
   }

@@ -1,27 +1,118 @@
 import { sessionsRemoved } from '../api/sessionChoice';
 import { cloudState } from '../api/cloudState';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { libraryStorageKey } from '../api/client';
+import { showTurnPart, turnParts, type TurnPart } from './turnBlocks';
 
 type Anchor = { id: string; fraction: number };
 type Place = { anchor: Anchor | null; liveOffset?: number; tailHeight?: number };
 
-// Align a long answer to the matching passage when the Markdown renderer
-// exposes the term in a text node. A split or hidden token falls back to the row.
-function passageOffset(row: HTMLElement, keyword: string) {
-  const body = row.querySelector('[data-chat-bubble] > div');
-  if (!keyword || !body) return 0;
-  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const start = node.nodeValue?.toLowerCase().indexOf(keyword) ?? -1;
-    if (start < 0) continue;
-    const range = document.createRange();
-    range.setStart(node, Math.min(start, node.nodeValue!.length));
-    range.setEnd(node, Math.min(start + keyword.length, node.nodeValue!.length));
-    const rect = range.getBoundingClientRect?.();
-    if (rect?.height) return Math.max(0, rect.top - row.getBoundingClientRect().top - 14);
+// Search and scroll through the same passages. Markdown emphasis can split
+// one hit between text nodes. A card or tree can be temporarily collapsed.
+function passageNodes(row: HTMLElement) {
+  const body = row.querySelector('[data-chat-content]');
+  const nodes: { text: string; node?: Text; part?: TurnPart }[] = [];
+  if (!body) return nodes;
+  const add = (node: Node) => {
+    const excluded = node.parentElement?.closest('button, textarea, dialog, [aria-hidden=true], [hidden]');
+    if (node.nodeValue && (!excluded || !body.contains(excluded)))
+      nodes.push({ node: node as Text, text: node.nodeValue });
+  };
+  for (const child of body.childNodes) {
+    if (child instanceof Text) {
+      add(child);
+      continue;
+    }
+    const parts = child instanceof HTMLElement && turnParts(child);
+    if (parts) {
+      for (const part of parts) nodes.push({ text: '\n' }, { part, text: part.text });
+      nodes.push({ text: '\n' });
+      continue;
+    }
+    const walker = document.createTreeWalker(child, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) add(node);
   }
-  return 0;
+  return nodes;
+}
+
+export function renderedChatText(content: HTMLElement | null) {
+  const result = new Map<string, string>();
+  for (const row of content?.querySelectorAll<HTMLElement>('[data-chat-row]') ?? []) {
+    const nodes = passageNodes(row);
+    if (nodes.length || row.querySelector('[data-chat-content]'))
+      result.set(row.dataset.chatRow!, nodes.map((n) => n.text).join(''));
+  }
+  return result;
+}
+
+type Passage = { range?: Range; fallback?: HTMLElement; reset?: () => void };
+function passageRange(row: HTMLElement, keyword: string, start?: number): Passage | undefined {
+  if (!keyword) return;
+  const nodes = passageNodes(row);
+  const text = nodes.map((n) => n.text).join('');
+  // The navigator already found the original, case-preserving text. Folding it
+  // again here could change its length and move the highlight into another word.
+  const from = start ?? text.indexOf(keyword);
+  if (from < 0 || !text.startsWith(keyword, from)) return;
+  const range = document.createRange();
+  let at = 0;
+  for (const { node, text, part } of nodes) {
+    if (at <= from && from < at + text.length) {
+      if (part) {
+        const target = showTurnPart(part);
+        // A hidden answer leads to its question. Only the reader can reveal it.
+        if (!target.node || from + keyword.length > at + text.length) return target;
+        range.setStart(target.node, from - at);
+        range.setEnd(target.node, from + keyword.length - at);
+        return { range, reset: target.reset };
+      }
+      if (!node) return;
+      range.setStart(node, from - at);
+    }
+    if (node && from + keyword.length <= at + text.length) {
+      range.setEnd(node, from + keyword.length - at);
+      return { range };
+    }
+    at += text.length;
+  }
+}
+
+// Wide code and table cells scroll independently from the transcript.
+function showPassage({ range, fallback, reset }: Passage) {
+  highlight(range);
+  const left = new Map<HTMLElement, number>();
+  const rect = range?.getBoundingClientRect?.() ?? fallback?.getBoundingClientRect();
+  if (rect && range) {
+    for (
+      let el = range.startContainer.parentElement;
+      el && !el.hasAttribute('data-chat-content');
+      el = el.parentElement
+    ) {
+      if (!el.clientWidth || el.scrollWidth <= el.clientWidth) continue;
+      const bounds = el.getBoundingClientRect();
+      const match = range.getBoundingClientRect();
+      if (match.left >= bounds.left && match.right <= bounds.right) continue;
+      left.set(el, el.scrollLeft);
+      el.scrollLeft += match.left - bounds.left - Math.max(0, (el.clientWidth - match.width) / 2);
+    }
+  }
+  return {
+    rect,
+    undo:
+      reset || left.size
+        ? () => {
+            reset?.();
+            for (const [el, offset] of left) el.scrollLeft = offset;
+          }
+        : undefined,
+  };
+}
+
+function highlight(range?: Range) {
+  if (typeof CSS === 'undefined' || !CSS.highlights || typeof Highlight === 'undefined') return;
+  if (range) CSS.highlights.set('anx-turn-hit', new Highlight(range));
+  else CSS.highlights.delete('anx-turn-hit');
 }
 
 function read(key: string): Anchor | null {
@@ -42,14 +133,24 @@ export function useChatScroll(session: string, tip: number | undefined, streamin
   const [previous, setPrevious] = useState<string | null>();
   const prior = useRef<Place | undefined>(undefined);
   const scope = useRef({ session, streaming });
-  const navigate = useRef<(id?: string, keyword?: string) => boolean>(() => false);
-  const jump = useCallback((id: string, keyword?: string) => navigate.current(id, keyword), []);
+  const navigate = useRef<(id?: string, keyword?: string, start?: number) => boolean>(() => false);
+  const jump = useCallback(
+    (id: string, keyword?: string, start?: number) => navigate.current(id, keyword, start),
+    [],
+  );
   const back = useCallback(() => navigate.current(), []);
   const anchor = useRef<Anchor | null>(null);
   const live = useRef<number | undefined>(undefined);
   const positioned = useRef(-1);
   const save = useRef<() => void>(() => {});
+  const undo = useRef<(() => void) | undefined>(undefined);
+  const resetPassage = useCallback(() => {
+    highlight();
+    undo.current?.();
+    undo.current = undefined;
+  }, []);
   const latest = useCallback(() => {
+    resetPassage();
     anchor.current = null;
     prior.current = undefined;
     save.current();
@@ -60,7 +161,7 @@ export function useChatScroll(session: string, tip: number | undefined, streamin
       el.scrollTop = el.scrollHeight;
       positioned.current = el.scrollTop;
     }
-  }, []);
+  }, [resetPassage]);
   useLayoutEffect(() => {
     const el = viewport.current;
     if (!el) return;
@@ -177,20 +278,27 @@ export function useChatScroll(session: string, tip: number | undefined, streamin
       setRow(point.anchor.id);
       save.current();
     };
-    navigate.current = (id, keyword = '') => {
+    navigate.current = (id, keyword = '', start) => {
       if (id) {
         const match = Array.from(rows() ?? []).find((node) => node.dataset.chatRow === id);
         if (!match) return false;
-        const offset = passageOffset(match, keyword);
+        if (keyword && undo.current) flushSync(resetPassage);
+        else resetPassage();
         // At the tail, remember the visible passage as well. If a reply grows
         // while the reader is away, Back and Latest now have different targets.
         prior.current = anchor.current
           ? { anchor: anchor.current, liveOffset: live.current }
           : { anchor: null, ...visiblePlace(), tailHeight: content.current?.offsetHeight };
         setPrevious(anchor.current?.id ?? null);
+        const passage = showPassage(passageRange(match, keyword, start) ?? {});
+        undo.current = passage.undo;
+        const rect = passage.rect;
+        const offset = rect?.height ? Math.max(0, rect.top - match.getBoundingClientRect().top - 14) : 0;
         anchor.current = { id, fraction: offset / Math.max(1, match.getBoundingClientRect().height) };
         live.current = id === 'streaming' ? offset : undefined;
       } else {
+        if (undo.current) flushSync(resetPassage);
+        else resetPassage();
         const point = prior.current;
         if (!point) return false;
         const unchanged =
@@ -216,6 +324,7 @@ export function useChatScroll(session: string, tip: number | undefined, streamin
     observer?.observe(el);
     if (content.current) observer?.observe(content.current);
     return () => {
+      resetPassage();
       observer?.disconnect();
       el.removeEventListener('scroll', scroll);
       el.removeEventListener('scrollend', remember);
@@ -226,7 +335,7 @@ export function useChatScroll(session: string, tip: number | undefined, streamin
       save.current = () => {};
       remember();
     };
-  }, [key, latest]);
+  }, [key, latest, resetPassage]);
   // Explicitly starting a turn follows the answer. Scrolling up mid-stream
   // detaches the viewport until the reader returns to the bottom.
   useLayoutEffect(() => {

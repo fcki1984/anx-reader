@@ -1,3 +1,5 @@
+import type { InputHTMLAttributes } from 'react';
+import { defaultContext, generationIssue, modelParameters } from '../api/modelParameters';
 import { modelLabel, modelList } from '../api/optionalModels';
 import type { AiProviderConfig, AiTestDraft, ServiceKeySlot } from '../api/types';
 
@@ -65,6 +67,70 @@ export function clearKeys(provider: AiProviderConfig): Partial<AiProviderConfig>
   };
 }
 
+// Browsers expose a partially typed number (for example 1e) as an empty
+// value. Keep that draft invalid until the user finishes or clears it.
+export function GenerationInput({
+  value,
+  onValue,
+  ...props
+}: Omit<InputHTMLAttributes<HTMLInputElement>, 'value'> & {
+  value?: number | null;
+  onValue: (value: number | undefined) => void;
+}) {
+  return (
+    <input
+      {...props}
+      type="number"
+      value={Number.isNaN(value) ? '' : (value ?? '')}
+      onInput={({ currentTarget: field }) =>
+        onValue(field.value === '' && !field.validity.badInput ? undefined : field.valueAsNumber)
+      }
+    />
+  );
+}
+
+function GenerationLine({ provider, model }: { provider: AiProviderConfig; model: string }) {
+  const values = modelParameters(provider, model);
+  return (
+    <>
+      {values.protocol} · 窗口 {values.window} · {values.temperature} · {values.output}
+    </>
+  );
+}
+
+export function GenerationSummary({ provider }: { provider: AiProviderConfig }) {
+  const issue = generationIssue(provider);
+  if (issue)
+    return (
+      <p role="alert" className="text-sm text-[var(--anx-error)]">
+        {issue}
+      </p>
+    );
+  const conflicts = modelList(provider).filter((model) => modelParameters(provider, model).conflict);
+  return (
+    <div className="space-y-1 break-words text-xs leading-relaxed">
+      {provider.model.trim() && (
+        <p>
+          首个模型 · <GenerationLine provider={provider} model={provider.model} />
+        </p>
+      )}
+      {conflicts.length > 0 && (
+        <p role="alert" className="text-[var(--anx-error)]">
+          输出上限 {provider.maxTokens} 须小于模型窗口。可保存，但
+          {conflicts
+            .map((id) => modelLabel(provider, id) + '（窗口 ' + modelParameters(provider, id).window + '）')
+            .join('、')}
+          暂时无法按此上限回答。
+        </p>
+      )}
+      <p className="text-[var(--anx-on-surface-variant)]">
+        输出留空由服务商决定，Anthropic 按可用窗口设置。温度默认 0.8，Anthropic 最高为 1。
+        受限模型不发送温度，实际采用值由服务商决定。
+      </p>
+    </div>
+  );
+}
+
 export function ProviderDetails({
   provider: p,
   onPatch: patch,
@@ -77,6 +143,7 @@ export function ProviderDetails({
   canTest?: (model: string) => boolean;
 }) {
   const keys = p.apiKeys ?? [];
+  const valid = !generationIssue(p);
   const updateKey = (id: string, data: Partial<ServiceKeySlot>) =>
     patch({ apiKeys: keys.map((k) => (k.id === id ? { ...k, ...data } : k)) });
   return (
@@ -95,7 +162,7 @@ export function ProviderDetails({
         {modelList(p).map((model) => (
           <div
             key={model}
-            className="mt-3 grid min-w-0 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_10rem_8rem]"
+            className="mt-3 grid min-w-0 items-center gap-2 lg:grid-cols-[minmax(0,1fr)_10rem_8rem]"
           >
             <div className="flex flex-wrap items-center justify-between gap-1">
               <span className="break-all">{modelLabel(p, model)}</span>
@@ -136,21 +203,25 @@ export function ProviderDetails({
               <option value="anthropic">Anthropic</option>
               <option value="gemini">Gemini</option>
             </select>
-            <input
-              type="number"
-              min={1024}
-              max={10000000}
+            <GenerationInput
+              min={1}
+              step={1}
               className="anx-field"
               aria-label={model + ' 的上下文上限'}
-              value={p.modelContextLimits?.[model] ?? ''}
-              placeholder={String(p.contextLimit ?? 256000)}
-              onChange={(e) => {
+              value={p.modelContextLimits?.[model]}
+              placeholder={String(Number.isNaN(p.contextLimit) ? '' : (p.contextLimit ?? defaultContext))}
+              onValue={(value) => {
                 const next = { ...p.modelContextLimits };
-                if (e.target.value) next[model] = Number(e.target.value);
-                else delete next[model];
+                if (value === undefined) delete next[model];
+                else next[model] = value;
                 patch({ modelContextLimits: next });
               }}
             />
+            {valid && (
+              <p className="text-xs leading-relaxed text-[var(--anx-on-surface-variant)] lg:col-span-3">
+                <GenerationLine provider={p} model={model} />
+              </p>
+            )}
           </div>
         ))}
       </details>

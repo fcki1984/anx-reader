@@ -158,6 +158,11 @@ class NativeServicesRoutes {
         throw const FormatException();
       }
       nativeGeneration(body, provider, headers['x-anx-output-mode']);
+    } on ModelInputTooLarge {
+      // A settings change during upload takes precedence over a stale budget.
+      return _reject(req) ??
+          jsonError(
+              400, 'model_context_limit', '当前模型的上下文空间不足，请缩短输入、调低输出上限或改选模型。');
     } on FormatException {
       return jsonError(400, 'bad_request', '请核对服务、模型和请求格式。');
     }

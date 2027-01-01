@@ -325,6 +325,14 @@ extension _BackgroundReplies on AiAndServicesRoutes {
           throw const ConversationConflict();
         }
         if (selection != null) payload['_selection'] = selection;
+        if (principal.viaCookie && body['cloudMaintenance'] == true) {
+          // A question may arrive from a tab that has not seen a pause,
+          // discard or manual rebuild yet. Only the server can attach a
+          // pending checkpoint here. Manual updates travel through PUT.
+          payload.remove('contextSummary');
+          payload.remove('contextSummaries');
+          if (old != null) _adoptPreparedSummary(sid, old, revision, payload);
+        }
         final normalized = ConversationCodec.append(old, payload, revision);
         revision = _writeSession(sid, normalized, principal.deviceId);
         session = ConversationCodec.web(normalized, revision);

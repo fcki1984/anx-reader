@@ -389,7 +389,7 @@ void main() {
     expect(config.loadMaskedConfig()['ai']['providers'].single['maxTokens'],
         isNull);
     expect((await request('default')).statusCode, 200);
-    expect(calls.single.body['max_tokens'], 8192);
+    expect(calls.single.body.containsKey('max_tokens'), isFalse);
     expect(calls.single.body['temperature'], 0);
     await configure({...providerData(), 'maxTokens': 2048});
     final view = await configure(providerData());
@@ -407,7 +407,12 @@ void main() {
       {'maxTokens': 0},
       {'maxTokens': 3.5},
       {'maxTokens': '24'},
-      {'maxTokens': 2500001},
+      {'maxTokens': 9007199254740992},
+      {'contextLimit': 0},
+      {'contextLimit': 9007199254740992},
+      {
+        'modelContextLimits': {'gemini': 9007199254740992}
+      },
     ]) {
       final response = await http.put(base.resolve('/api/services/config'),
           headers: headers,
@@ -425,14 +430,125 @@ void main() {
   });
 
   test(
+      'positive safe window and output settings survive the old range boundaries',
+      () async {
+    await configure({
+      ...providerData(),
+      'maxTokens': 2500001,
+      'contextLimit': 10000001,
+      'modelContextLimits': {'gemini': 50, 'responses': 9007199254740991},
+    });
+    final selected = config.resolveAiProvider()!;
+    expect(selected['maxTokens'], 2500001);
+    expect(selected['contextLimit'], 10000001);
+    expect(config.modelChoice('["cloud","gemini"]')!['contextLimit'], 50);
+    expect(config.modelChoice('["cloud","responses"]')!['contextLimit'],
+        9007199254740991);
+    expect(calls, isEmpty);
+  });
+
+  test(
+      'an automatic provider keeps explicit SDK output limits on all protocols',
+      () async {
+    await configure({...providerData(), 'maxTokens': null, 'temperature': 0});
+    for (final (protocol, model, field) in [
+      ('openai', 'default', 'max_tokens'),
+      ('responses', 'responses', 'max_output_tokens'),
+      ('anthropic', 'anthropic', 'max_tokens'),
+      ('gemini', 'gemini', 'maxOutputTokens'),
+    ]) {
+      for (final mode in [null, 'provider', 'task']) {
+        final response = await request(model, protocol: protocol, other: {
+          if (mode != null) 'x-anx-output-mode': mode
+        }, body: {
+          if (protocol == 'gemini') ...{
+            'contents': [],
+            'generationConfig': {field: 3000}
+          } else ...{
+            'model': model,
+            'messages': [],
+            field: 3000
+          },
+        });
+        expect(response.statusCode, 200, reason: response.body);
+        final actual = calls.last.body;
+        final settings = actual['generationConfig'] ?? actual;
+        expect(settings[field], 3000);
+        expect(settings['temperature'], 0);
+      }
+    }
+    expect(calls, hasLength(12));
+  });
+
+  test('SDK window errors use the chosen model and never reach the provider',
+      () async {
+    await configure({...providerData(), 'maxTokens': 5000});
+    for (final (mode, budget) in [
+      ('provider', 3000),
+      ('task', 4096),
+      ('task', 12000),
+      (null, 4096),
+    ]) {
+      final result = await request('gemini', protocol: 'gemini', other: {
+        if (mode != null) 'x-anx-output-mode': mode
+      }, body: {
+        'contents': [
+          {
+            'role': 'user',
+            'parts': [
+              {'text': 'PRIVATE'}
+            ]
+          }
+        ],
+        'generationConfig': {'maxOutputTokens': budget},
+      });
+      expect(result.statusCode, 400, reason: result.body);
+      expect(jsonDecode(result.body)['error'], 'model_context_limit');
+      expect(result.body, isNot(contains('PRIVATE')));
+      expect(calls, isEmpty);
+    }
+    final version = config.revision;
+    await configure({...providerData(), 'maxTokens': 3000});
+    final stale = await request('gemini', protocol: 'gemini', version: version);
+    expect(stale.statusCode, 409);
+    expect(jsonDecode(stale.body)['error'], 'services_changed');
+    expect(calls, isEmpty);
+    final current = await request('gemini', protocol: 'gemini');
+    expect(current.statusCode, 200);
+    expect(calls.single.body['generationConfig']['maxOutputTokens'], 3000);
+  });
+
+  test('changing a model window cancels an already queued SDK request',
+      () async {
+    await configure({...providerData(), 'maxTokens': 3000}, rpm: 1);
+    expect((await request('gemini', protocol: 'gemini')).statusCode, 200);
+    final queued = request('gemini', protocol: 'gemini');
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(calls, hasLength(1));
+    await configure({
+      ...providerData(),
+      'maxTokens': 3000,
+      'modelContextLimits': {'gemini': 2048},
+    }, rpm: 1);
+    final stale = await queued.timeout(const Duration(seconds: 3));
+    expect(stale.statusCode, 409);
+    expect(jsonDecode(stale.body)['error'], 'services_changed');
+    final next = await request('gemini', protocol: 'gemini')
+        .timeout(const Duration(seconds: 3));
+    expect(next.statusCode, 400);
+    expect(jsonDecode(next.body)['error'], 'model_context_limit');
+    expect(calls, hasLength(1));
+  });
+
+  test(
       'native requests use provider generation controls while explicit task budgets survive',
       () async {
     await configure({...providerData(), 'maxTokens': 3333, 'temperature': 1.4});
     for (final (protocol, model, field, temperature, output) in [
       ('openai', 'default', 'max_tokens', 1.4, 3333),
-      ('responses', 'responses', 'max_output_tokens', null, 3333),
+      ('responses', 'responses', 'max_output_tokens', 1.4, 3333),
       ('anthropic', 'anthropic', 'max_tokens', 1, 3333),
-      ('gemini', 'gemini', 'maxOutputTokens', 1.4, 1024),
+      ('gemini', 'gemini', 'maxOutputTokens', 1.4, 3333),
     ]) {
       for (final mode in ['provider', 'task']) {
         final options = {
@@ -478,7 +594,7 @@ void main() {
       expect(calls.last.body['max_completion_tokens'],
           option == 'provider' ? 100 : 8192);
       expect(calls.last.body.containsKey('max_tokens'), isFalse);
-      expect(calls.last.body.containsKey('temperature'), isFalse);
+      expect(calls.last.body['temperature'], 0.65);
       expect(calls.last.body['reasoning_effort'], 'high');
     }
     final n = calls.length;
@@ -661,7 +777,7 @@ void main() {
     await expectLater(
         configure({
           ...visible,
-          'modelContextLimits': {'responses': 50}
+          'modelContextLimits': {'responses': 0}
         }),
         throwsFormatException);
     await expectLater(

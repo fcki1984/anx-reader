@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
+import 'package:collection/collection.dart' show DeepCollectionEquality;
 import 'package:anx_sync_core/ai_request_queue.dart';
 import 'package:anx_sync_core/model_generation.dart';
 import 'package:anx_sync_core/pdf_mineru.dart';
@@ -40,8 +41,33 @@ class CloudServicesConfigStore {
     onWait: (_) {},
   );
 
+  // A chat already has an explicit, immutable model choice. Changing a
+  // separate background task cannot redirect it or revoke its tools. When a
+  // configuration changed, verify that this model and its actual credential
+  // pool are still granted. Probes and legacy SDK calls retain strict checks.
+  bool providerCurrent(Map provider) {
+    if (provider['_revision'] == revision) return true;
+    if (provider['_chatSnapshot'] != true) return false;
+    final id = provider['id'], model = provider['model'];
+    if (id is! String || model is! String) return false;
+    try {
+      final choice = jsonEncode([id, model]);
+      final task = provider['_chatTask'];
+      final live = task is String
+          ? forTask(task, expected: choice)
+          : modelChoice(choice);
+      if (live == null) return false;
+      const eq = DeepCollectionEquality();
+      return const ['id', 'model', 'baseUrl', 'protocol', 'apiKey',
+          'primaryEnabled', 'apiKeys']
+          .every((field) => eq.equals(provider[field], live[field]));
+    } on FormatException {
+      return false;
+    }
+  }
+
   void checkProvider(Map provider) {
-    if (provider['_revision'] != revision) throw const ServicesChanged();
+    if (!providerCurrent(provider)) throw const ServicesChanged();
   }
 
   /// Resolve one explicitly requested probe. Never merge a browser draft into
@@ -103,12 +129,11 @@ class CloudServicesConfigStore {
   /// Reserve once per generation, not for each step of the same tool loop.
   Future<String> acquire(Map provider,
       {String? affinity, Future<void>? abort, bool Function()? allowed}) async {
-    final expected = provider['_revision'];
     var cancelled = false;
     abort?.then((_) => cancelled = true,
         onError: (Object _) => cancelled = true);
     bool current() =>
-        !cancelled && expected == revision && (allowed?.call() ?? true);
+        !cancelled && providerCurrent(provider) && (allowed?.call() ?? true);
     if (!current() || !await _queue.enter(current) || !current())
       throw const ServicesChanged();
     final slots = provider['apiKeys'] as List? ?? const [];
@@ -213,7 +238,7 @@ class CloudServicesConfigStore {
       if (!models.contains(e.key)) continue;
       final v = e.value;
       if (limit
-          ? (v is! int || v < 1024 || v > 10000000)
+          ? (v is! int || v < 1 || v > 9007199254740991)
           : !const ['openai', 'responses', 'anthropic', 'gemini'].contains(v)) {
         throw const FormatException('Invalid model override');
       }
@@ -508,7 +533,7 @@ class CloudServicesConfigStore {
               ? pMap['maxTokens']
               : prev?['maxTokens'];
           if (output != null &&
-              (output is! int || output < 1 || output > 2500000)) {
+              (output is! int || output < 1 || output > 9007199254740991)) {
             throw const FormatException('Invalid output limit');
           }
           final prefix = pMap['prefix'] ?? prev?['prefix'] ?? '';
@@ -546,7 +571,7 @@ class CloudServicesConfigStore {
             },
             'contextLimit': switch (
                 pMap['contextLimit'] ?? prev?['contextLimit']) {
-              int value when value >= 1024 && value <= 10000000 => value,
+              int value when value >= 1 && value <= 9007199254740991 => value,
               null => 256000,
               _ => throw const FormatException('Invalid context limit')
             },

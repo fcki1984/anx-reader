@@ -26,6 +26,7 @@ void main() {
   late List<(_Map, String)> changes;
   late List<(String, _Map)> script;
   late FutureOr<void> Function() beforeTool;
+  Future<void> Function()? rejectTemperature;
 
   Future<Map<String, String>> visit(String name) async {
     final session =
@@ -164,6 +165,7 @@ void main() {
     script = [];
     changes = [];
     beforeTool = () {};
+    rejectTemperature = null;
     mock.listen((req) async {
       final result = req.response;
       final decoded = jsonDecode(await utf8.decoder.bind(req).join()) as _Map;
@@ -189,6 +191,16 @@ void main() {
         result.headers.contentType =
             ContentType('text', 'event-stream', charset: 'utf-8');
         final _Map delta;
+        if (decoded['model'] == 'worker' && rejectTemperature != null) {
+          expect(decoded, contains('temperature'));
+          await rejectTemperature!();
+          rejectTemperature = null;
+          result.statusCode = 400;
+          result.write(
+              '{"error":{"param":"temperature","code":"unsupported_parameter"}}');
+          await result.close();
+          return;
+        }
         if (decoded['model'] == 'worker' && decisions.isNotEmpty) {
           delta = {'content': decisions.removeAt(0)};
         } else if (decoded['model'] == 'worker' && !unexpectedAgentTool) {
@@ -707,6 +719,38 @@ void main() {
     }
     expect(main.last['tools'], main.first['tools']);
   });
+
+  for (final revoke in [false, true]) {
+    test(
+        'recheck delegated search before retrying without temperature, revoke=$revoke',
+        () async {
+      final url = await configureSearchAgent();
+      script.add(('search_web', {'query': '渡口'}));
+      rejectTemperature = () async {
+        if (revoke) await choice({'search_web': false});
+      };
+      decisions = ['{"select":[1]}'];
+      final answer = await send({
+        ...await question('delegated-temperature-$revoke'),
+        'webSearch': endpoint,
+        'webAgent': jsonEncode(['main', 'worker']),
+        'webTarget': jsonEncode([url, 'openai']),
+        'webDefault': true,
+      });
+      final calls =
+          main.where((request) => request['model'] == 'worker').toList();
+      expect(calls, hasLength(revoke ? 1 : 2), reason: answer);
+      expect(web, hasLength(1));
+      if (revoke) {
+        expect(answer, contains('event: error'));
+        expect(main.map((m) => m['model']), ['main', 'worker']);
+      } else {
+        expect(calls.last.containsKey('temperature'), isFalse);
+        expect(answer, contains('event: done'));
+        expect(jsonEncode(main.last), contains('合成公开片段'));
+      }
+    });
+  }
 
   test(
       'a delegated malformed result and HTTP error are attributed to the agent only',

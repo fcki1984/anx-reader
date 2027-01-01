@@ -1,8 +1,11 @@
+import { useSyncExternalStore } from 'react';
 import type { AiProviderConfig, CloudServicesConfig, OptionalModels, OptionalTask } from '../api/types';
 
 import { ResolvedSelect } from './ResolvedSelect';
 import { ModelOptions } from './ModelOptions';
-import { modelList, modelTargets, modelLabel, supportsTaskEffort } from '../api/optionalModels';
+import { modelParameters, outputWarnings } from '../api/modelParameters';
+import { compressionOptions, watchCompression } from '../api/compaction';
+import { modelList, modelTargets, modelLabel } from '../api/optionalModels';
 
 const scenes = { chat: '新会话默认', inline: '想法', translate: '翻译', ocr: '文字识别', title: '会话标题' };
 const optionalLabels: Record<OptionalTask, string> = {
@@ -55,6 +58,64 @@ export function remainingModels(choices: OptionalModels, providers: AiProviderCo
   );
 }
 
+function RouteParameters({
+  provider,
+  model,
+  label,
+  scene,
+  summaryLimit = 0,
+  effort,
+  onEffort,
+}: {
+  provider: AiProviderConfig;
+  model: string;
+  label: string;
+  scene?: Scene;
+  summaryLimit?: number;
+  effort?: string;
+  onEffort: (value: string) => void;
+}) {
+  const values = modelParameters(
+    summaryLimit > 0 ? { ...provider, maxTokens: summaryLimit } : provider,
+    model,
+  );
+  const translated = scene === 'translate' && modelParameters({ ...provider, temperature: 0.1 }, model);
+  const sampling =
+    translated && translated.temperature !== values.temperature
+      ? '翻译' + translated.temperature + ' · 解释' + values.temperature
+      : values.temperature;
+  return (
+    <>
+      {values.effort && (
+        <label>
+          推理强度
+          <select
+            aria-label={label + '推理强度'}
+            className="anx-field"
+            value={effort === 'auto' ? '' : (effort ?? '')}
+            onChange={(event) => onEffort(event.target.value)}
+          >
+            <option value="">自动</option>
+            <option value="low">低</option>
+            <option value="medium">中</option>
+            <option value="high">高</option>
+          </select>
+        </label>
+      )}
+      <p className="text-xs leading-relaxed text-[var(--anx-on-surface-variant)] sm:col-span-2">
+        {values.protocol} · 窗口 {values.window} · {sampling} · {summaryLimit > 0 && '摘要'}
+        {values.output}
+        {!values.effort && ' · 此模型不支持设置推理强度'}
+        {values.conflict && (
+          <span role="alert" className="block text-[var(--anx-error)]">
+            输出上限须小于模型窗口，请调整{summaryLimit > 0 ? '摘要输出上限' : '供应商设置'}或更换模型。
+          </span>
+        )}
+      </p>
+    </>
+  );
+}
+
 export function ModelRoutes({
   providers,
   active,
@@ -79,6 +140,9 @@ export function ModelRoutes({
   onOptional: (choices: OptionalModels) => void;
 }) {
   const choices = modelTargets(providers);
+  const warnings = outputWarnings(providers, choices);
+  const summaryLimit = useSyncExternalStore(watchCompression, () => compressionOptions().output);
+  const summaryWarnings = summaryLimit > 0 ? outputWarnings(providers, choices, summaryLimit) : warnings;
   const options = choices.map(({ providerId: id, model }) => ({ id, model }));
   const legacy = providers.find((p) => p.id === active);
   const describe = (c: Choice) => {
@@ -88,8 +152,8 @@ export function ModelRoutes({
   return (
     <section className="mt-4 space-y-3">
       <p className="text-sm">
-        新会话仅在创建时读取默认模型。其他场景独立选择，模型不可用时暂停请求。推理强度仅对支持该参数的 OpenAI
-        兼容模型生效。修改后请保存 AI 配置。
+        {!onlyTask && '默认模型只用于新会话。'}
+        推理强度选“自动”时不发送该参数。兼容服务以实际响应为准。修改后请保存 AI 配置。
       </p>
       {!onlyTask &&
         (Object.keys(scenes) as Scene[]).map((scene) => {
@@ -100,8 +164,9 @@ export function ModelRoutes({
             ? options.findIndex((o) => o.id === choice.id && o.model === choice.model)
             : -1;
           const label = scenes[scene];
+          const provider = providers.find((p) => p.id === choice?.id);
           return (
-            <div key={scene} className="grid gap-2 text-sm sm:grid-cols-[1fr_8rem]">
+            <div key={scene} className="grid gap-2 text-sm sm:grid-cols-[minmax(0,1fr)_8rem]">
               <label className="min-w-0">
                 {label}模型
                 <ResolvedSelect
@@ -127,23 +192,19 @@ export function ModelRoutes({
                       不可用 · {describe(choice)}
                     </option>
                   )}
-                  <ModelOptions choices={choices} indexed />
+                  <ModelOptions choices={choices} warnings={warnings} indexed />
                 </ResolvedSelect>
               </label>
-              <label>
-                推理强度
-                <select
-                  aria-label={(scene === 'chat' ? '对话' : label) + '推理强度'}
-                  className="anx-field"
-                  value={efforts[scene] ?? initial.efforts?.[scene] ?? ''}
-                  onChange={(e) => onEfforts({ ...efforts, [scene]: e.target.value })}
-                >
-                  <option value="">自动</option>
-                  <option value="low">低</option>
-                  <option value="medium">中</option>
-                  <option value="high">高</option>
-                </select>
-              </label>
+              {choice && index >= 0 && provider && (
+                <RouteParameters
+                  provider={provider}
+                  model={choice.model}
+                  scene={scene}
+                  label={scene === 'chat' ? '对话' : label}
+                  effort={efforts[scene] ?? initial.efforts?.[scene]}
+                  onEffort={(value) => onEfforts({ ...efforts, [scene]: value })}
+                />
+              )}
             </div>
           );
         })}
@@ -155,10 +216,8 @@ export function ModelRoutes({
           const search = task === 'bookAgent' || task === 'webAgent';
           const label = optionalLabels[task];
           const provider = providers.find((p) => p.id === choice?.id);
-          const protocol = choice && (provider?.modelProtocols?.[choice.model] ?? provider?.protocol);
-          const adjustable = choice && supportsTaskEffort(protocol ?? undefined, choice.model);
           return (
-            <div key={task} className="grid gap-2 sm:grid-cols-[1fr_8rem]">
+            <div key={task} className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_8rem]">
               <label className="min-w-0">
                 {label}
                 {search && '执行方式（选模型即指定子代理）'}
@@ -195,29 +254,25 @@ export function ModelRoutes({
                       不可用 · {describe(choice)}
                     </option>
                   )}
-                  <ModelOptions choices={choices} indexed />
+                  <ModelOptions
+                    choices={choices}
+                    warnings={task === 'compression' ? summaryWarnings : warnings}
+                    indexed
+                  />
                 </ResolvedSelect>
                 {search && choice && index < 0 && (
                   <small role="alert">指定的子代理不可用，请重新选择或改用主模型直接查。</small>
                 )}
               </label>
-              {choice && index >= 0 && adjustable && (
-                <label>
-                  推理强度
-                  <select
-                    className="anx-field"
-                    aria-label={label + '推理强度'}
-                    value={choice.effort ?? ''}
-                    onChange={(e) =>
-                      onOptional({ ...optional, [task]: { ...choice, effort: e.target.value } })
-                    }
-                  >
-                    <option value="">自动</option>
-                    <option value="low">低</option>
-                    <option value="medium">中</option>
-                    <option value="high">高</option>
-                  </select>
-                </label>
+              {choice && index >= 0 && provider && (
+                <RouteParameters
+                  provider={provider}
+                  model={choice.model}
+                  summaryLimit={task === 'compression' ? summaryLimit : 0}
+                  label={label}
+                  effort={choice.effort}
+                  onEffort={(effort) => onOptional({ ...optional, [task]: { ...choice, effort } })}
+                />
               )}
             </div>
           );

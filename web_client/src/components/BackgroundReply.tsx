@@ -2,6 +2,8 @@ import { running, turnAnswerId, turnFocusId, turnLabel, useAiTurns, useMarkRead 
 import type { AiChatMessage, AiSession, AiTurn } from '../api/types';
 import { confirmRetry, type Resend } from './TurnActions';
 import { ToolSteps } from './ToolSteps';
+import { ChatUsage } from './ChatUsage';
+import { CompressionFacts } from './CompressionFacts';
 
 export type ReplyFailure = {
   submissionId: string;
@@ -72,6 +74,10 @@ export function TurnStatus({ turn, showSteps, retry, retryFailedOnly }: {
       <summary className="cursor-pointer">{[turnLabel(turn), stage, err.message].filter(Boolean).join(' · ')}</summary>
       <span>{[err.code, err.traceId && '排查编号 ' + err.traceId].filter(Boolean).join(' · ')}</span>
     </details> : <span>{turnLabel(turn)}</span>}
+    {turn.usage && !turn.messageId && <>
+      <ChatUsage usage={turn.usage} />
+      <CompressionFacts report={turn.usage.compaction} />
+    </>}
     {turn.retryScopeIssue && <p>{turn.retryScopeIssue === 'unavailable'
       ? '原查询中的书籍已删除、换版或缺少原件，无法按原范围重查。'
       : '无法核对原查询的书籍范围，请重新选书提问。'}</p>}
@@ -164,5 +170,9 @@ export function useChatTurns(
       showSteps={!turn.messageId && !running(turn) && turn.submissionId !== pendingSubmission}
       retry={again && (turn.status !== 'done' || turn.canRetryReadOnly) ? retry : undefined} />;
   }
-  return { live, liveHere, recovered, status, feedback, unanswered };
+  const after = new Map<string, NonNullable<AiTurn['compaction']>>();
+  for (const turn of turns) {
+    if (turn.messageId && turn.compaction && onPath(turn)) after.set(turn.messageId, turn.compaction);
+  }
+  return { live, liveHere, recovered, status, feedback, unanswered, after };
 }

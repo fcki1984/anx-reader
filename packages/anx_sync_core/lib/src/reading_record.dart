@@ -139,11 +139,10 @@ abstract final class ReadingRecord {
         case 'memories':
           final text = m['text'] as String;
           DateTime.fromMicrosecondsSinceEpoch(int.parse(id));
-          if (text.trim().isEmpty || text.length > 500) throw invalid;
+          if (text.trim().isEmpty) throw invalid;
           data.addAll({'text': text, 'tags': List<String>.from(m['tags'])});
           if (m.containsKey('sources')) {
             final sources = m['sources'] as List;
-            if (sources.length > 20) throw invalid;
             data['sources'] = [
               for (final source in sources)
                 if (source is Map &&
@@ -152,11 +151,9 @@ abstract final class ReadingRecord {
                         .toSet()
                         .containsAll({'sessionId', 'messageId'}) &&
                     source['sessionId'] is String &&
-                    (source['sessionId'] as String).isNotEmpty &&
-                    (source['sessionId'] as String).length <= 200 &&
+                    (source['sessionId'] as String).trim().isNotEmpty &&
                     source['messageId'] is String &&
-                    (source['messageId'] as String).isNotEmpty &&
-                    (source['messageId'] as String).length <= 200)
+                    (source['messageId'] as String).trim().isNotEmpty)
                   {
                     'sessionId': source['sessionId'],
                     'messageId': source['messageId'],

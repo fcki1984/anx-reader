@@ -168,7 +168,7 @@ class ChatMaintenanceRoutes {
         config.checkProvider(provider);
         _stored(req, id, revision);
         await streamModel(client,
-            provider: {...provider, 'apiKey': key, 'maxTokens': 512},
+            provider: {...provider, 'apiKey': key},
             timeout: const Duration(seconds: 30),
             systemPrompt: TurnAssistance.titlePrompt,
             messages: [

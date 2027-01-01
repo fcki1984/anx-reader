@@ -58,6 +58,7 @@ afterEach(() => {
   el.remove();
   client.clear();
   resetCloudState();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -170,7 +171,11 @@ it('shows old receipts and adopts a cloud update while settings stay open withou
   expect(el.querySelectorAll('input[type="checkbox"]')).toHaveLength(1);
   expect(el.querySelector('textarea')?.placeholder).toContain('回答风格和语言偏好');
   expect(el.textContent).toContain('无关条目也会发送并占用上下文');
-  expect(el.textContent).toContain('附图、附带选文、重试和 @AI 不提取');
+  expect(el.textContent).toContain('即使附了图片或选文，你另写的偏好仍可记住');
+  expect(el.textContent).toContain('选文、图片、引用、代码和 AI 回复不作为记忆来源');
+  expect(el.textContent).toContain('提取模型看不到整库记忆');
+  expect(el.textContent).toContain('可能再调用本轮对话模型核对');
+  expect(el.textContent).not.toContain('最多选三条');
   act(() => {
     cloudState.setItem(key, JSON.stringify({
       time: Date.now() + 1000, calls: 4, updated: 1, duplicates: 1, protected: 1,
@@ -181,4 +186,59 @@ it('shows old receipts and adopts a cloud update while settings stay open withou
   expect(el.textContent).toContain('当前云库记录的调用 4');
   expect(el.textContent).not.toMatch(/新增 2 条|没有新记忆/);
   expect(paths).toEqual([]);
+});
+
+it('waits for the cloud to confirm the new switch before asking which memories take effect', async () => {
+  let release!: () => void;
+  vi.spyOn(cloudState, 'flush').mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+  await render(<AutomaticMemory expanded />);
+  await toggle();
+  await save();
+  expect(paths).not.toContain('/api/ai/memory/preview');
+  await act(async () => release());
+  await act(async () => { await vi.advanceTimersByTimeAsync(30); });
+  expect(paths.filter(path => path === '/api/ai/memory/preview')).toHaveLength(1);
+  expect(el.textContent).toContain('查看生效记忆（14 条）');
+  await save();
+  expect(paths.filter(path => path === '/api/ai/memory/stop')).toHaveLength(1);
+});
+
+it('links the last attempted question without exposing its contents and keeps one model picker', async () => {
+  const key = libraryStorageKey('personal-memory-report-v1');
+  cloudState.setItem(key, JSON.stringify({
+    time: Date.now(), calls: 2, status: '已停止', sessionId: '一 /a', messageId: '问&b?',
+  }));
+  await render(<AutomaticMemory expanded modelLink={<button>按场景指定模型</button>} />);
+  expect(el.querySelector('a')?.getAttribute('href')).toBe(
+    '/ai?session=' + encodeURIComponent('一 /a') + '&message=' + encodeURIComponent('问&b?'),
+  );
+  expect(el.textContent).toContain('按场景指定模型');
+  expect(el.querySelectorAll('select')).toHaveLength(0);
+  expect(el.textContent).toContain('已停止');
+});
+
+it('cancels the in-flight cloud preview on revocation and cannot reuse it after re-enabling', async () => {
+  saveMemorySettings(enabled);
+  let release!: () => void;
+  let previous: AbortSignal | undefined;
+  let requests = 0;
+  vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+    if (path !== '/api/ai/memory/preview') return Response.json({ ok: true });
+    if (++requests > 1) return Response.json({ items: [{ id: '2', text: '重新授权后的生效记录' }] });
+    previous = init?.signal ?? undefined;
+    await new Promise<void>(resolve => { release = resolve; });
+    return Response.json({ items: [{ id: '1', text: '之前读取的过期记录' }] });
+  });
+  await render(<AutomaticMemory expanded />);
+  expect(requests).toBe(1);
+  await toggle();
+  await save();
+  expect(previous?.aborted).toBe(true);
+  await toggle();
+  await save();
+  await act(async () => release());
+  await act(async () => { await vi.advanceTimersByTimeAsync(30); });
+  expect(requests).toBe(2);
+  expect(el.textContent).toContain('重新授权后的生效记录');
+  expect(el.textContent).not.toContain('之前读取的过期记录');
 });

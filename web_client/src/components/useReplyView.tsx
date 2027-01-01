@@ -21,6 +21,7 @@ type Pending = {
   previous?: Set<string>;
   revision?: number;
   final?: {
+    usage?: AiChatMessage['usage'];
     memoryCount?: number;
     messageId?: string;
     text: string;
@@ -153,6 +154,7 @@ export function useReplyView() {
       selection: final?.selection ?? accepted?.selection ?? question?.selection ?? stream.selection,
       legacySelectionText: final?.legacySelectionText,
       model: final?.model ?? stream.model,
+      usage: final?.usage ?? stream.usage,
       memoryCount: final?.memoryCount ?? stream.memoryCount,
       interruption: final?.interruption,
     };

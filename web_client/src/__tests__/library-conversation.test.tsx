@@ -263,6 +263,7 @@ it('keeps the branch and the exact revision until the compression is saved', asy
   expect(summarize).toHaveBeenCalledWith('saved', 42, 1, undefined, model);
   expect(write).toHaveBeenCalledWith('saved', {
     ...session,
+    activeTip: 1,
     contextSummary: { throughId: 'y', text: 'Earlier answer' },
   });
   expect(write).toHaveBeenCalledTimes(1);

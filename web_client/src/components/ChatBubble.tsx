@@ -1,101 +1,20 @@
 import { BookOpen, ExternalLink, MoreHorizontal } from 'lucide-react';
-import type { AiChatMessage, AiCitation, RequestUsage } from '../api/types';
+import type { AiChatMessage, AiCitation, AiTurn } from '../api/types';
+import { ChatUsage } from './ChatUsage';
+import { CompressionFacts } from './CompressionFacts';
 import { ChatMenu } from './ChatMenu';
 import { MessageExtras, ToolSteps } from './ConversationDetails';
 import { InteractiveReply } from './InteractiveReply';
 import { ReadingMarkdown } from './ReadingMarkdown';
-
-function cacheLabel({ inputTokens: input, cacheReadTokens: cached }: RequestUsage) {
-  if (cached == null) return '缓存命中 未提供';
-  const ratio = input && input >= cached ? '（' + ((100 * cached) / input).toFixed(1) + '%）' : '';
-  const missing = input != null && input >= cached ? ' · 未命中 ' + (input - cached) + ' tokens' : '';
-  return '缓存命中 ' + cached + ' tokens' + ratio + missing;
-}
-
-function Usage({ message: { model, usage } }: { message: AiChatMessage }) {
-  if (!model && !usage) return null;
-  const requests = Array.isArray(usage?.requests) ? usage.requests.filter(Boolean) : [];
-  const searchRequests = Array.isArray(usage?.searchRequests) ? usage.searchRequests.filter(Boolean) : [];
-  const count = usage?.requestCount ?? requests.length;
-  const single = count === 1 && requests.length === 1 ? { ...usage, ...requests[0] } : usage;
-  const { inputTokens: input, outputTokens: output, cacheReadTokens: cached } = single ?? {};
-  const complete =
-    count > 1 &&
-    requests.length === count &&
-    requests.every(
-      (call) =>
-        call.inputTokens != null &&
-        call.cacheReadTokens != null &&
-        call.cacheReadTokens >= 0 &&
-        call.inputTokens >= call.cacheReadTokens,
-    );
-  return (
-    <details aria-label="模型用量" className="text-sm">
-      <summary className="cursor-pointer rounded-lg px-3 py-2">用量</summary>
-      <div className="grid gap-1 px-3 py-1 text-[var(--anx-on-surface-variant)]">
-        {model && (
-          <span>
-            {searchRequests.length ? '主模型' : '模型'} · {model}
-          </span>
-        )}
-        {count > 1 ? (
-          <>
-            <span>主模型本轮共 {count} 次请求</span>
-            {input != null && <span>输入合计 {input} tokens</span>}
-            {!complete && <span>本轮缓存命中 未提供完整计数</span>}
-            {complete && (
-              <span>
-                本轮
-                {cacheLabel({
-                  inputTokens: requests.reduce((n, call) => n + (call.inputTokens ?? 0), 0),
-                  cacheReadTokens: requests.reduce((n, call) => n + (call.cacheReadTokens ?? 0), 0),
-                })}
-              </span>
-            )}
-            {output != null && <span>输出合计 {output} tokens</span>}
-            {requests.map((call) => (
-              <div key={call.request} className="border-t border-[var(--anx-outline-variant)] py-1">
-                <strong>{call.request === 1 ? '首次请求' : '第 ' + call.request + ' 次请求'}</strong>
-                <div>
-                  输入 {call.inputTokens ?? '未提供'} · 输出 {call.outputTokens ?? '未提供'}
-                </div>
-                <div>{cacheLabel(call)}</div>
-              </div>
-            ))}
-            {!requests.length && <span>分次用量未提供</span>}
-          </>
-        ) : input == null && output == null && cached == null ? (
-          <span>服务未提供用量</span>
-        ) : (
-          <>
-            {count === 1 && <span>主模型本轮共 1 次请求</span>}
-            <span>输入 {input == null ? '未提供' : input + ' tokens'}</span>
-            {output != null && <span>输出 {output} tokens</span>}
-            <span>{cacheLabel(single ?? {})}</span>
-          </>
-        )}
-        {searchRequests.map((call) => (
-          <div className="border-t border-[var(--anx-outline-variant)] py-1" key={call.request}>
-            <strong>
-              {call.task === 'web' ? '联网搜索' : call.task === 'additional' ? '另选书籍检索' : '书内检索'}
-              子代理 · {call.model}
-            </strong>
-            <div>
-              输入 {call.inputTokens ?? '未提供'} · 输出 {call.outputTokens ?? '未提供'}
-            </div>
-            <div>{cacheLabel(call)}</div>
-          </div>
-        ))}
-      </div>
-    </details>
-  );
-}
 
 // The disclosure sits beside the bubble. No hidden toolbar or usage row
 // contributes to the text's height, even in a narrow reader panel.
 export function ChatBubble({
   message,
   imagePreview,
+  after,
+  messages,
+  jump,
   generating,
   extra,
   actions,
@@ -106,6 +25,9 @@ export function ChatBubble({
   retryable = false,
 }: {
   message: AiChatMessage;
+  after?: AiTurn['compaction'];
+  messages?: AiChatMessage[];
+  jump?: (id: string) => void;
   imagePreview?: string;
   generating?: boolean;
   extra?: React.ReactNode;
@@ -139,19 +61,26 @@ export function ChatBubble({
             live={streaming && !message.interruption && (generating ?? true)}
           />
         )}
-        <div data-chat-answer={(!isUser && !streaming) || undefined}>
+        <div data-chat-content="" data-chat-answer={(!isUser && !streaming) || undefined}>
           {streaming ? (
             <ReadingMarkdown text={message.content} book={book} />
           ) : (
             <InteractiveReply message={message} book={book} onPick={onPick} onCite={onJumpCitation} />
           )}
         </div>
+        <CompressionFacts report={message.usage?.compaction} after={after} messages={messages} jump={jump} />
+        {!!message.usage?.trimmedMessages && (
+          <small className="block">本轮窗口不足，已跳过最早的 {message.usage.trimmedMessages} 条历史消息。原文仍保存在会话中。</small>
+        )}
         <MessageExtras message={message} imagePreview={imagePreview} />
         {(message.memoryCount ?? 0) > 0 && <small className="block">已附带 {message.memoryCount} 条记忆</small>}
         {extra}
         {message.interruption && (
           <small className="block">
-            {message.interruption === 'stopped' ? '已停止' : '生成中断'}
+            {message.interruption === 'stopped'
+              ? '已停止'
+              : message.usage?.outputLimited ? '模型达到输出上限，回复未完成'
+              : message.usage?.contextLimited ? '模型达到上下文上限，回复未完成' : '生成中断'}
             {message.content.trim() && ' · 已保留部分回复'}
           </small>
         )}
@@ -197,7 +126,7 @@ export function ChatBubble({
             icon={<MoreHorizontal size={19} />}
           >
             {actions}
-            <Usage message={message} />
+            <ChatUsage model={message.model} usage={message.usage} />
           </ChatMenu>
         </div>
       )}

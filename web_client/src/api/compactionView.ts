@@ -14,8 +14,11 @@ export function firstRequestInput(usage?: AiChatMessage['usage']) {
   const first = Array.isArray(usage.requests)
     ? usage.requests.find((item) => item?.request === 1)?.inputTokens
     : undefined;
-  return usage.firstInputTokens ?? first ??
-    (usage.requestCount === 1 ? usage.inputTokens ?? usage.lastInputTokens : undefined);
+  return (
+    usage.firstInputTokens ??
+    first ??
+    (usage.requestCount === 1 ? (usage.inputTokens ?? usage.lastInputTokens) : undefined)
+  );
 }
 
 // Match the hub's chat scene and per-model overrides. The trigger uses the
@@ -64,13 +67,18 @@ export function compressionSize(messages: AiChatMessage[], summary?: AiSession['
 }
 
 export function canCompress(messages: AiChatMessage[]) {
-  let hasQuestion = false,
-    hasPair = false;
+  let hasQuestion = false;
+  let complete = false;
   for (const m of messages) {
+    if (m.internal) continue;
     if (m.role === 'user') {
-      if (hasPair) return true;
+      if (complete) return true;
       hasQuestion = true;
-    } else if (hasQuestion && m.role === 'assistant') hasPair = true;
+    } else if (hasQuestion && m.role === 'assistant') {
+      // Older transcripts can split one reply into several assistant rows.
+      // Only the last one in that turn can be the saved summary boundary.
+      complete = !m.interruption && !!m.content.trim();
+    }
   }
-  return false;
+  return complete;
 }

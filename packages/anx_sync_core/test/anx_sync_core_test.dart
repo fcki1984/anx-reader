@@ -21,7 +21,7 @@ void main() {
     }
   });
 
-  test('memory sources are optional, bounded and strictly validated', () {
+  test('memory preserves old records, long text and all validated sources', () {
     const legacy = '{"text":"I prefer examples.","tags":[]}';
     final old = ReadingRecord.fromWeb('memories', '1', legacy);
     expect(old, legacy);
@@ -33,14 +33,24 @@ void main() {
     ReadingRecord.validate('memories', '2', encoded);
     expect(jsonDecode(encoded), jsonDecode(sourced));
 
+    final long = jsonEncode({
+      'text': '字' * 20000,
+      'tags': ['example'],
+      'sources': [
+        for (var i = 0; i < 50; i++)
+          {'sessionId': 's' * 301, 'messageId': '${'q' * 230}-$i'}
+      ],
+    });
+    final stored = ReadingRecord.fromWeb('memories', '3', long);
+    ReadingRecord.validate('memories', '3', stored);
+    expect(jsonDecode(stored), jsonDecode(long));
+
     for (final invalid in [
       '{"text":"x","tags":[],"sources":[{"sessionId":"","messageId":"q"}]}',
       '{"text":"x","tags":[],"sources":[{"sessionId":"s","messageId":"q","extra":true}]}',
       '{"text":"x","tags":[],"sources":null}',
-      '{"text":"x","tags":[],"sources":${jsonEncode(List.generate(21, (i) => {
-            'sessionId': 's$i',
-            'messageId': 'q$i'
-          }))}}',
+      '{"text":"x","tags":[],"sources":[{"sessionId":"s","messageId":" "}]}',
+      '{"text":" ","tags":[]}',
     ]) {
       expect(() => ReadingRecord.fromWeb('memories', '3', invalid),
           throwsFormatException);

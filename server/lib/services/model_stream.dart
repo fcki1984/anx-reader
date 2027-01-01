@@ -2,64 +2,157 @@ part of 'model_transport.dart';
 
 const _incomplete = FormatException('Incomplete model reply');
 
-void _checkContextLimit(Object? value) {
-  if (value is! Map) return;
+bool _contextError(Object? value) {
+  if (value is! Map) return false;
   final response = value['response'];
   final error = value['error'] ??
       (response is Map ? response['error'] : null) ??
       (value['type'] == 'error' ? value : null);
-  if (error is Map && error['code'] == 'context_length_exceeded') {
-    throw const ModelInputTooLarge();
-  }
+  return error is Map && error['code'] == 'context_length_exceeded';
 }
 
-/// An error can be sent in a successful HTTP response, including after a
-/// syntactically complete function call. Never dispatch that call.
-void _checkModelReply(Json obj) {
-  _checkContextLimit(obj);
+void _checkContextLimit(Object? value) {
+  if (_contextError(value)) throw const ModelInputTooLarge();
+}
+
+// A provider may report a context error after it has already generated
+// billable content. Never let a summary worker split and resend that input.
+bool _generated(Json value) {
+  final type = value['type'];
+  if (type is String &&
+      (type.startsWith('response.output_') ||
+          type.startsWith('response.function_call_arguments.') ||
+          type.startsWith('response.reasoning_') ||
+          type.startsWith('content_block_'))) return true;
+  final parts = value['output'] ??
+      value['content'] ??
+      value['choices'] ??
+      value['candidates'];
+  if (parts is List && parts.isNotEmpty) return true;
+  final message = value['message'];
+  final usage = value['usage'] ??
+      value['usageMetadata'] ??
+      (message is Map ? message['usage'] : null);
+  if (usage is! Map) return false;
+  final generated = usage['output_tokens'] ??
+      usage['completion_tokens'] ??
+      usage['candidatesTokenCount'];
+  return generated is int && generated > 0;
+}
+
+// An interrupted generation may carry public text, but never authorizes
+// a tool call, a new answer or a retry of the original request.
+typedef _ModelReply = ({Json body, String? interruption});
+
+const _delivered = (body: <String, dynamic>{}, interruption: null);
+
+/// Errors can arrive with HTTP 200, even after a complete-looking call.
+_ModelReply _modelReply(Json obj, {bool packet = false, bool started = false}) {
+  final type = obj['type'];
   final response = obj['response'];
+  final snapshot = response is Json ? response : obj;
+  final status = snapshot['status'];
+  final contextError = _contextError(obj);
+  if (contextError) {
+    if (!started && !_generated(snapshot)) throw const ModelInputTooLarge();
+  } else if (obj['error'] != null ||
+      snapshot['error'] != null ||
+      const ['error', 'response.failed', 'response.cancelled'].contains(type) ||
+      const ['failed', 'cancelled'].contains(status)) {
+    throw _incomplete;
+  }
+
   final delta = obj['delta'];
   final reason =
       obj['stop_reason'] ?? (delta is Map ? delta['stop_reason'] : null);
-  if (reason == 'model_context_window_exceeded') {
-    throw const ModelInputTooLarge();
-  }
-  final finish = (obj['choices'] as List?)?.firstOrNull?['finish_reason'];
-  final gemini = (obj['candidates'] as List?)?.firstOrNull?['finishReason'];
-  if (obj['error'] != null ||
-      const [
-        'error',
-        'response.failed',
-        'response.incomplete',
-        'response.cancelled'
-      ].contains(obj['type']) ||
-      const ['failed', 'incomplete', 'cancelled'].contains(obj['status']) ||
-      response is Map &&
-          (response['error'] != null ||
-              obj['type'] == 'response.completed' &&
-                  response['status'] != null &&
-                  response['status'] != 'completed') ||
+  final choice = (obj['choices'] as List?)?.firstOrNull;
+  final finish = choice?['finish_reason'];
+  final candidate = (obj['candidates'] as List?)?.firstOrNull;
+  final gemini = candidate?['finishReason'];
+  final details = snapshot['incomplete_details'];
+  final incomplete = type == 'response.incomplete' || status == 'incomplete';
+  final cause = incomplete && details is Map ? details['reason'] : null;
+  String? interruption;
+  if (contextError ||
+      reason == 'model_context_window_exceeded' ||
+      cause == 'context_length_exceeded') {
+    interruption = 'model_context_limit';
+  } else if (finish == 'length' ||
       reason == 'max_tokens' ||
-      const ['length', 'content_filter'].contains(finish) ||
-      gemini != null && gemini != 'STOP') {
-    throw _incomplete;
+      gemini == 'MAX_TOKENS' ||
+      cause == 'max_output_tokens') {
+    interruption = 'model_length';
+  } else {
+    final terminal = packet || type == 'response.completed';
+    if (incomplete ||
+        terminal && snapshot.containsKey('status') && status != 'completed') {
+      throw _incomplete;
+    }
+    if (packet &&
+        const ['response.created', 'response.in_progress', 'response.queued']
+            .contains(type)) {
+      throw _incomplete;
+    }
+
+    // Null means "still generating" in a delta. A complete packet can
+    // omit a finish field for compatibility, but cannot leave it pending.
+    void checkStop(Map? frame, String name, Object? stop, List<String> valid) {
+      if (stop == null && (!packet || frame?.containsKey(name) != true)) return;
+      if (!valid.contains(stop)) throw _incomplete;
+    }
+
+    checkStop(choice, 'finish_reason', finish, const ['stop', 'tool_calls']);
+    checkStop(obj, 'stop_reason', reason,
+        const ['end_turn', 'stop_sequence', 'tool_use']);
+    checkStop(candidate, 'finishReason', gemini, const ['STOP']);
+  }
+  final wrapped = packet &&
+      const ['response.incomplete', 'response.completed', 'response.failed']
+          .contains(type);
+  return (body: wrapped ? snapshot : obj, interruption: interruption);
+}
+
+// Some gateways omit optional finish fields from a complete JSON packet.
+// An explicit unfinished item or a contradictory tool stop is never valid.
+void _checkCompletedReply(Json obj, String protocol, bool hasCalls) {
+  switch (protocol) {
+    case 'responses':
+      for (final item in obj['output'] ?? []) {
+        if (item['status'] != null && item['status'] != 'completed') {
+          throw _incomplete;
+        }
+      }
+    case 'anthropic':
+      final stop = obj['stop_reason'];
+      if (stop != null && (stop == 'tool_use') != hasCalls) throw _incomplete;
+    case 'openai':
+      final finish = (obj['choices'] as List?)?.firstOrNull?['finish_reason'];
+      if (finish != null && (finish == 'tool_calls') != hasCalls)
+        throw _incomplete;
   }
 }
 
 /// Parse the provider's SSE first. In particular, HTTP/UTF-8 packet boundaries
 /// need not match field lines, events, or individual tool arguments.
-Stream<Json> _modelEvents(Stream<String> chunks, ModelUsage? usage) async* {
+Stream<_ModelReply> _modelEvents(
+    Stream<String> chunks, ModelUsage? usage) async* {
   final data = StringBuffer();
   var event = '';
-  Json decode() {
+  var started = false;
+  _ModelReply decode() {
     final raw = data.toString();
     data.clear();
-    if (raw == '[DONE]') return const {'type': '[DONE]'};
+    if (raw == '[DONE]')
+      return const (
+        body: <String, dynamic>{'type': '[DONE]'},
+        interruption: null
+      );
     final obj = jsonDecode(raw) as Json;
     if (event.isNotEmpty && event != 'message') obj['type'] ??= event;
     usage?.observe(obj);
-    _checkModelReply(obj);
-    return obj;
+    final reply = _modelReply(obj, started: started);
+    if (!started) started = _generated(obj);
+    return reply;
   }
 
   await for (final line in chunks.transform(const LineSplitter())) {
@@ -76,10 +169,9 @@ Stream<Json> _modelEvents(Stream<String> chunks, ModelUsage? usage) async* {
   if (data.isNotEmpty) yield decode();
 }
 
-/// Forward public answer text while it arrives. Only a completed tool turn
-/// returns a provider envelope for the normal, shared dispatch path. A null
-/// result means all answer text has already been delivered.
-Future<Json?> _readModelStream(
+/// Forward public text as it arrives. The terminal snapshot reconciles
+/// streamed text, commentary and tools before any call can be dispatched.
+Future<_ModelReply> _readModelStream(
     Stream<String> chunks,
     String protocol,
     ModelUsage? usage,
@@ -150,15 +242,15 @@ String _messageText(Map item) => [
           part['text'] as String,
     ].join();
 
-Future<Json?> _responsesStream(Stream<Json> events, void Function(dynamic) emit,
-    void Function(List<String>)? preview) async {
+Future<_ModelReply> _responsesStream(Stream<_ModelReply> events,
+    void Function(dynamic) emit, void Function(List<String>)? preview) async {
   final items = SplayTreeMap<int, Json>();
   final args = <int, StringBuffer>{};
   final indices = <String, int>{};
   final fragments = <int, StringBuffer>{};
   final phases = <int, String>{};
   var hasCall = false;
-  await for (final event in events) {
+  await for (final (body: event, :interruption) in events) {
     final id = event['item_id'] ?? event['item']?['id'];
     final index = event['output_index'] as int? ?? indices[id] ?? 0;
     final item = items[index];
@@ -166,7 +258,7 @@ Future<Json?> _responsesStream(Stream<Json> events, void Function(dynamic) emit,
     if (id != null && item?['id'] != null && item?['id'] != id) {
       throw _incomplete;
     }
-    switch (event['type']) {
+    switch (interruption == null ? event['type'] : 'response.incomplete') {
       case 'response.output_item.added':
       case 'response.output_item.done':
         final next = event['item'] as Json;
@@ -232,11 +324,12 @@ Future<Json?> _responsesStream(Stream<Json> events, void Function(dynamic) emit,
               chunks.write(text.substring(chunks.length));
           }
         }
+      case 'response.incomplete':
       case 'response.completed':
         // The final snapshot repeats output_item.done and argument deltas.
         // Use it once, retaining reasoning items/IDs for the next turn.
-        final full = event['response']?['output'] as List?;
-        if (full != null && full.isNotEmpty) {
+        final full = (event['response']?['output'] ?? event['output']) as List?;
+        if (interruption == null && full != null && full.isNotEmpty) {
           for (final draft
               in items.values.where((v) => v['type'] == 'function_call')) {
             if (!full.any((item) => _sameCall(draft, item))) throw _incomplete;
@@ -249,7 +342,9 @@ Future<Json?> _responsesStream(Stream<Json> events, void Function(dynamic) emit,
         final output = full != null && full.isNotEmpty
             ? List<Json>.from(full)
             : items.values.toList();
-        if (hasCall && !output.any((item) => item['type'] == 'function_call')) {
+        if (interruption == null &&
+            hasCall &&
+            !output.any((item) => item['type'] == 'function_call')) {
           throw _incomplete;
         }
         // Some compatible gateways omit the text, phase or entire item from
@@ -259,11 +354,21 @@ Future<Json?> _responsesStream(Stream<Json> events, void Function(dynamic) emit,
         final originalPositions = items.keys.toList();
         for (final index in messages) {
           final prior = items[index];
-          final position = prior?['id'] == null
-              ? (full != null && full.isNotEmpty
-                  ? index
-                  : originalPositions.indexOf(index))
-              : output.indexWhere((item) => item['id'] == prior?['id']);
+          var position = full != null && full.isNotEmpty
+              ? index
+              : originalPositions.indexOf(index);
+          if (prior?['id'] != null) {
+            final byId =
+                output.indexWhere((item) => item['id'] == prior?['id']);
+            // Some gateways omit the message ID in the final snapshot.
+            // Reconcile by slot only when there is no conflicting ID.
+            if (byId >= 0 ||
+                position >= 0 &&
+                    position < output.length &&
+                    output[position]['id'] != null) {
+              position = byId;
+            }
+          }
           final current = position >= 0 && position < output.length
               ? output[position]
               : null;
@@ -274,6 +379,14 @@ Future<Json?> _responsesStream(Stream<Json> events, void Function(dynamic) emit,
             ...?prior,
             ...?found,
           };
+          // Only the status from the terminal snapshot can supersede an
+          // earlier output_item.added status. Do not inherit a stale
+          // "in_progress" when a compatible gateway omits that field.
+          if (found != null &&
+              !found.containsKey('status') &&
+              prior?['status'] == 'in_progress') {
+            message.remove('status');
+          }
           if (phases[index] != null) message['phase'] ??= phases[index];
           if (_messageText(message).isEmpty) {
             final previous = prior == null ? '' : _messageText(prior);
@@ -295,7 +408,7 @@ Future<Json?> _responsesStream(Stream<Json> events, void Function(dynamic) emit,
                 position.clamp(0, originalPositions.length), index);
           }
         }
-        return {'output': output};
+        return (body: {'output': output}, interruption: interruption);
       case '[DONE]':
         throw _incomplete;
     }
@@ -309,21 +422,24 @@ bool _sameCall(Json a, Json b) =>
     a['name'] == b['name'] &&
     (a['id'] == null || b['id'] == null || a['id'] == b['id']);
 
-Future<Json?> _chatStream(
-    Stream<Json> events, void Function(dynamic) emit) async {
+Future<_ModelReply> _chatStream(
+    Stream<_ModelReply> events, void Function(dynamic) emit) async {
   final calls = SplayTreeMap<int, Json>();
   final args = <int, StringBuffer>{};
   final reasoning = StringBuffer(), public = StringBuffer();
-  var done = false;
-  String? finish;
-  await for (final event in events) {
+  var done = false, sawChoice = false;
+  String? finish, failure;
+  await for (final (body: event, :interruption) in events) {
     if (event['type'] == '[DONE]') {
       done = true;
       break;
     }
     final choice = (event['choices'] as List?)?.firstOrNull;
+    failure ??= interruption;
+    if (choice == null && interruption != null) break;
     if (choice == null) continue; // Usage-only chunk after finish_reason.
     if (finish != null) throw _incomplete;
+    sawChoice = true;
     final delta = choice['delta'];
     for (final fragment in delta?['tool_calls'] ?? []) {
       final index = fragment['index'] as int? ?? 0;
@@ -354,45 +470,50 @@ Future<Json?> _chatStream(
     finish = choice['finish_reason'] as String?;
   }
   if (calls.isEmpty) {
-    if (finish != 'stop' && !(done && finish == null)) throw _incomplete;
-    return null;
+    if (failure != null) return (body: _delivered.body, interruption: failure);
+    if (finish != 'stop' && !(done && sawChoice && finish == null))
+      throw _incomplete;
+    return _delivered;
   }
-  if (finish != 'tool_calls') throw _incomplete;
-  return {
-    'choices': [
-      {
-        'message': {
-          'role': 'assistant',
-          if (reasoning.isNotEmpty) 'reasoning_content': reasoning.toString(),
-          if (public.isNotEmpty) 'content': public.toString(),
-          'tool_calls': [
-            for (final entry in calls.entries)
-              {
-                'id': entry.value['id'],
-                'type': 'function',
-                'function': {
-                  'name': entry.value['name'],
-                  'arguments': args[entry.key]?.toString(),
-                },
-              }
-          ],
+  if (failure == null && finish != 'tool_calls') throw _incomplete;
+  return (
+    body: {
+      'choices': [
+        {
+          'message': {
+            'role': 'assistant',
+            if (reasoning.isNotEmpty) 'reasoning_content': reasoning.toString(),
+            if (public.isNotEmpty) 'content': public.toString(),
+            'tool_calls': [
+              for (final entry in calls.entries)
+                {
+                  'id': entry.value['id'],
+                  'type': 'function',
+                  'function': {
+                    'name': entry.value['name'],
+                    'arguments': args[entry.key]?.toString(),
+                  },
+                }
+            ],
+          }
         }
-      }
-    ]
-  };
+      ]
+    },
+    interruption: failure
+  );
 }
 
-Future<Json?> _anthropicStream(
-    Stream<Json> events, void Function(dynamic) emit) async {
+Future<_ModelReply> _anthropicStream(
+    Stream<_ModelReply> events, void Function(dynamic) emit) async {
   final blocks = SplayTreeMap<int, Json>();
   final pending = <int, StringBuffer>{};
   final content = <(int, String), StringBuffer>{};
   var hasCall = false;
   String? stop;
-  await for (final event in events) {
+  await for (final (body: event, :interruption) in events) {
     final index = event['index'] as int? ?? 0;
     final block = blocks[index];
-    switch (event['type']) {
+    switch (interruption == null ? event['type'] : 'message_stop') {
       case 'content_block_start':
         if (block != null) throw _incomplete;
         final next = blocks[index] = event['content_block'] as Json;
@@ -439,16 +560,20 @@ Future<Json?> _anthropicStream(
       case 'message_delta':
         stop = event['delta']?['stop_reason'] as String?;
       case 'message_stop':
-        if (pending.isNotEmpty ||
-            (stop != null && (stop == 'tool_use') != hasCall)) {
+        if (interruption == null &&
+            (pending.isNotEmpty || (stop == 'tool_use') != hasCall)) {
           throw _incomplete;
         }
-        if (!hasCall) return null;
+        if (!hasCall)
+          return (body: _delivered.body, interruption: interruption);
         for (final entry in content.entries) {
           final (index, field) = entry.key;
           blocks[index]![field] = entry.value.toString();
         }
-        return {'content': blocks.values.toList()};
+        return (
+          body: {'content': blocks.values.toList()},
+          interruption: interruption
+        );
       case '[DONE]':
         throw _incomplete;
     }
@@ -456,13 +581,16 @@ Future<Json?> _anthropicStream(
   throw _incomplete;
 }
 
-Future<Json?> _geminiStream(
-    Stream<Json> events, void Function(dynamic) emit) async {
+Future<_ModelReply> _geminiStream(
+    Stream<_ModelReply> events, void Function(dynamic) emit) async {
   final parts = <Json>[];
   var hasCall = false, complete = false;
-  await for (final event in events) {
+  String? failure;
+  await for (final (body: event, :interruption) in events) {
     if (event['type'] == '[DONE]') break;
     final candidate = (event['candidates'] as List?)?.firstOrNull;
+    failure ??= interruption;
+    if (candidate == null && interruption != null) break;
     if (candidate == null) continue;
     if (complete) throw _incomplete;
     final batch = (candidate['content']?['parts'] as List?)?.cast<Json>() ??
@@ -470,30 +598,26 @@ Future<Json?> _geminiStream(
     // GenerateContent sends function calls as structured parts. A signature
     // belongs to its original part and must travel back in the same order.
     parts.addAll(batch);
-    for (final part in batch) {
-      final call = part['functionCall'];
-      if (call == null) continue;
-      // The generateContent endpoint is not opted into partialArgs. Never
-      // invoke a prefix as a complete call if a gateway sends one anyway.
-      if (call['willContinue'] == true || call['partialArgs'] != null) {
-        throw _incomplete;
-      }
-      hasCall = true;
-    }
+    // Dispatch checks partialArgs and willContinue for both JSON and SSE.
+    // Wait for the terminal reason before classifying a partial tool call.
+    hasCall |= batch.any((part) => part['functionCall'] != null);
     if (!hasCall) {
       for (final part in batch) {
         if (part['thought'] != true) emit(part['text']);
       }
     }
-    complete = candidate['finishReason'] == 'STOP';
+    complete = candidate['finishReason'] == 'STOP' || interruption != null;
   }
-  if (!complete) throw _incomplete;
-  if (!hasCall) return null;
-  return {
-    'candidates': [
-      {
-        'content': {'role': 'model', 'parts': parts}
-      }
-    ]
-  };
+  if (!complete && failure == null) throw _incomplete;
+  if (!hasCall) return (body: _delivered.body, interruption: failure);
+  return (
+    body: {
+      'candidates': [
+        {
+          'content': {'role': 'model', 'parts': parts}
+        }
+      ]
+    },
+    interruption: failure
+  );
 }

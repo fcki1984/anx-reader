@@ -93,6 +93,7 @@ class WebStateRoutes {
       final base = db.webRevision;
       final reply = <String, String?>{};
       final changes = <String, String?>{};
+      var memoryConsentChanged = false;
       for (final MapEntry(key: key, value: edit) in edits.entries) {
         final rows = db.db.select(
             'SELECT state_value FROM web_state WHERE state_key=?', [key]);
@@ -139,6 +140,11 @@ class WebStateRoutes {
         // A rule or model edit alone cannot extend an existing permission.
         if (key == 'auto-memory-v1' && proposed != current) {
           final before = _settings(current), after = _settings(proposed);
+          // A rule or extractor change cancels maintenance only. Track
+          // permission changes separately, including off then on between
+          // two checks of an already running conversation.
+          memoryConsentChanged = before['enabled'] != after['enabled'] ||
+              before['attachAll'] != after['attachAll'];
           if (before['scope'] != 'global' && after['scope'] == 'global' &&
               before['enabled'] == after['enabled'] &&
               before['attachAll'] == after['attachAll']) {
@@ -165,6 +171,9 @@ class WebStateRoutes {
       if (changes.isNotEmpty) {
         final revision = base + 1;
         db.setMeta('web_revision', '$revision');
+        if (memoryConsentChanged) {
+          db.setMeta('memory_consent_revision', '$revision');
+        }
         for (final MapEntry(key: key, value: value) in changes.entries) {
           if (key.startsWith('draft.')) {
             db.db.execute('DELETE FROM web_sent_drafts WHERE state_key=?',[key]);

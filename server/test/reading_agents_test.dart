@@ -34,7 +34,7 @@ void main() {
       expect(b['prior'], ids.isEmpty ? '' : 'summary-${ids.length}');
       ids.addAll(turns.map((t) => t[0]['content'] as String));
       return 'summary-${ids.length}';
-    });
+    }, settings: CompactPlan({'batch': 8}));
     expect(sizes.take(4), [8, 4, 2, 2]);
     expect(sizes.every((x) => x <= 8), true);
     expect(ids, [for (int i = 1; i < 200; i++) 'question-$i']);
@@ -47,7 +47,8 @@ void main() {
           return '';
         }),
         throwsFormatException);
-    expect(retries, 3);
+    // An accepted but empty model output was already billable.
+    expect(retries, 1);
     expect(before, jsonEncode(raw));
   });
   test(
@@ -176,6 +177,7 @@ void main() {
       'firstInputTokens': 20,
       'firstCacheReadTokens': 16,
       'lastInputTokens': 20,
+      'lastCacheReadTokens': 16,
       'lastOutputTokens': 2,
       'requests': [
         {

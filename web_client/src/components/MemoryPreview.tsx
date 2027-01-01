@@ -8,7 +8,7 @@ import { previewMemories, settingsKey } from '../api/personalMemory';
 export function MemoryPreview() {
   const preview = useQuery({
     queryKey: ['readingData', 'memories', 'preview', settingsKey()],
-    queryFn: previewMemories,
+    queryFn: ({ signal }) => previewMemories(signal),
     retry: false,
     staleTime: 0,
     gcTime: 0,

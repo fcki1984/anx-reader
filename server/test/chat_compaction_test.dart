@@ -42,6 +42,13 @@ void main() {
       ]
     };
     (record['messages'] as List)[9] = {...turns[9], 'interruption': 'stopped'};
+    expect(
+        recallTurns(record, 12, 'localkeyword',
+            ConversationCodec.prompt(record, tip: 12),
+            inputBudget: 8192, overhead: 128, options: match),
+        isEmpty,
+        reason: 'an interrupted answer can never anchor a checkpoint');
+    record['contextSummary'] = {'throughId': 'a3', 'text': 'summary'};
     final original = jsonEncode(record);
     final prompt = ConversationCodec.prompt(record, tip: 12);
     final result = recallTurns(record, 12, '河流 localkeyword', prompt,
@@ -49,10 +56,14 @@ void main() {
     expect(result, [
       ['q3', 'a3'],
       ['q2', 'a2'],
-      ['q1', 'a1']
+      ['q1', 'a1'],
+      ['q0', 'a0']
     ]);
     expect(jsonEncode(prompt), isNot(contains('unrelated')));
-    expect(jsonEncode(prompt), isNot(contains('archive4')));
+    expect(prompt.first['content'], isNot(contains('archive4')));
+    expect(prompt[1]['content'], 'archive4',
+        reason:
+            'the later interrupted reply is retained verbatim, not recalled');
     expect(jsonEncode(prompt), contains('archive3'));
     expect(jsonEncode(record), original);
     expect(
@@ -74,7 +85,8 @@ void main() {
       () {
     final tasks = CompressionTasks();
     final plan = CompactPlan({'concurrency': 2}, automatic: true);
-    expect(() => CompactPlan({'concurrency': 11}), throwsFormatException);
+    expect(CompactPlan({'concurrency': 11}).concurrency, 11);
+    expect(() => CompactPlan({'concurrency': 0}), throwsFormatException);
     final first = tasks.start('s1', 'a', 'job', plan)!;
     expect(tasks.start('s1', 'b', 'other', plan), isNull);
     expect(tasks.start('s2', 'a', 'second', plan), isNotNull);
@@ -519,7 +531,8 @@ void main() {
       }, adaptive: true, settings: automatic({'recent': 1}), limit: 1000);
       expect(prepared['throughId'], 'a0');
       session['contextSummary'] = {'throughId': 'a0', 'text': 'first'};
-      final followup = await compactBranch(session, 3, (body) async => fail(body),
+      final followup = await compactBranch(
+          session, 3, (body) async => fail(body),
           adaptive: true, settings: automatic({'recent': 1}), limit: 1000);
       expect(followup, {'skipped': true});
     });
@@ -895,12 +908,11 @@ void main() {
             }
           ],
           'usage': {
-            // The third question deliberately recalls three original
-            // pairs. Include their temporary cost in the upstream sample
+            // The third question recalls original pairs within the budget.
+            // Include their temporary cost in the upstream sample
             // so this scenario still tests discarding an unused preview.
-            'prompt_tokens': browserScenario
-                ? (chatCount % 4 == 3 ? 3750 : 3530)
-                : 3900,
+            'prompt_tokens':
+                browserScenario ? (chatCount % 4 == 3 ? 3750 : 3530) : 3900,
             'completion_tokens': 2
           }
         }));
@@ -1016,7 +1028,7 @@ void main() {
       expect(result['throughId'], 'a4');
       expect(requests.last['model'], 'compact');
       expect(requests.first['max_tokens'], 300);
-      expect(requests.last['max_tokens'], 1024);
+      expect(requests.last['max_tokens'], 300);
       expect(jsonEncode(requests.last), isNot(contains('follow-up')));
       expect(jsonEncode(requests.last), isNot(contains('archive3')));
       expect(await snapshot('review'), saved);
@@ -1260,8 +1272,14 @@ void main() {
         // explicit manual rebuild, and finally the post-clear answer.
         expect(requests.map((b) => b['model']).toList(), [
           for (int i = 0; i < 2; i++) ...[
-            'main', 'compact', 'compact', 'main',
-            'main', 'compact', 'compact', 'main',
+            'main',
+            'compact',
+            'compact',
+            'main',
+            'main',
+            'compact',
+            'compact',
+            'main',
           ]
         ]);
         final splitAfter = await snapshot('split');
@@ -1273,8 +1291,13 @@ void main() {
         expect(firstAttempt, {1, 5});
         for (final index in [2, 6]) {
           final sent = jsonEncode(chats[index]);
-          expect(sent, contains('archive4'));
-          expect(sent, isNot(contains('archive0')));
+          // All five original pairs fit and must survive the former three-pair
+          // cut. Each appears once, through recall, not duplicated in history.
+          expect(sent, contains('早期对话片段'));
+          for (int n = 0; n < 5; n++) {
+            expect('archive$n'.allMatches(sent), hasLength(1));
+          }
+          expect(sent, isNot(contains('split answer only')));
           expect(sent, contains('saved summary'));
           final afterClear = jsonEncode(chats[index + 1]);
           expect(afterClear, contains('archive0'));

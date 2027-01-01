@@ -80,6 +80,7 @@ import '/src/index.css';
 const record = ${JSON.stringify(session)};
 api.listBooks=async()=>({books:[{bookKey:'a',title:'合成读本',author:'CI',format:'epub'}]});
 api.listAiSessions=async()=>({sessions:[record]});
+api.listAiTurns=async()=>({turns:[]});
 api.getServicesConfig=async()=>({ai:{providers:[]}});
 api.listReadingData=async kind=>({kind,items:[]});
 window.copied=[];
@@ -87,6 +88,7 @@ Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>window
 const h=React.createElement;
 const panel=location.search==='?book' ? h(InBookAiPanel,{
   bookKey:'a',bookTitle:'合成读本',currentCfi:'pos',chapterTitle:'第一章',
+  initialSession:record.id,
   getChapterText:async()=>'',onClose:()=>{},onJumpToLocator:()=>{}
 }) : h(AiPage);
 const router=h(MemoryRouter,{initialEntries:['/ai?session=saved']},panel);
@@ -132,6 +134,9 @@ try {
     const errors = [];
     await ctx.route('**/*', (route) => {
       const target = new URL(route.request().url());
+      if (target.origin === new URL(url).origin && route.request().method() === 'GET' &&
+          target.pathname === '/api/preferences/values/ai')
+        return route.fulfill({ json: { values: {}, conflicts: [] } });
       if (target.origin !== new URL(url).origin || target.pathname.startsWith('/api/')) {
         errors.push(target.pathname);
         return route.abort();
@@ -200,7 +205,7 @@ try {
     console.log(
       'PASS',
       entry,
-      'pick + draft, scoped comparison, complete map, cards, exports, no external or API requests',
+      'pick + draft, scoped comparison, complete map, cards, exports, no API writes, external calls or model requests',
     );
     await ctx.close();
   }

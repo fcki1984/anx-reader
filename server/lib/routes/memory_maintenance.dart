@@ -37,62 +37,86 @@ extension _MemoryMaintenance on AiAndServicesRoutes {
     }
   }
 
-  /// Called within the same transaction as the memory write. Only counts
-  /// are stored in the shared report. Never add private text to Web settings.
-  Map<String, String> _memoryReceipt(
-      _MemorySource source, Document receipt, Document usage) {
-    Document read(String key) {
-      final raw = db.db.select(
-          'SELECT state_value FROM web_state WHERE state_key=?',
-          [key]).firstOrNull?['state_value'];
-      if (raw is String) {
-        try {
-          final data = jsonDecode(raw);
-          if (data is Document) return data;
-        } on FormatException {
-          // A malformed optional report must not prevent a new receipt.
-        }
-      }
-      return {};
-    }
-
+  /// Keep cumulative usage and the last check's source. Undo contents live
+  /// only with the corresponding memory, never in the public turn receipt.
+  Map<String, String> _memoryReceipt(String sessionId, String questionId,
+      int revision, Document receipt, Document usage, int attempts) {
     const key = 'personal-memory-report-v1';
-    final last = read(key);
-    final calls = last['calls'] is int ? last['calls'] as int : 0;
-    final report = <String, dynamic>{
-      'time': DateTime.now().millisecondsSinceEpoch,
-      'calls': calls + 1,
-      for (final field in ['inputTokens', 'outputTokens', 'cacheReadTokens'])
-        if (usage[field] is int && (calls == 0 || last[field] is int))
-          field: (calls == 0 ? 0 : last[field] as int) + (usage[field] as int),
-      for (final field in ['added', 'updated', 'duplicates', 'protected'])
-        if (receipt[field] is int && receipt[field] > 0) field: receipt[field],
-      if (receipt['stopped'] == true)
-        'status': '已停止'
-      else if (receipt['invalid'] == true)
-        'status': '提取结果无效'
-      else if (receipt['failed'] == true)
-        'status': '检查失败',
-    };
-    final edits = {key: jsonEncode(report)};
-    for (final id in [
-      ...?receipt['ids'] as List?,
-      ...?receipt['updatedIds'] as List?
-    ]) {
-      final k = 'personal-memory-v1.$id';
-      final prior = read(k);
-      edits[k] = jsonEncode({
-        ...prior,
-        'automatic': true,
-        'session': source.session,
-        'source': prior['source'] is String && prior['source'].isNotEmpty
-            ? prior['source']
-            : '自动记忆',
-        'sourceRevision': source.revision,
-      });
+    final raw = db.db.select(
+        'SELECT state_value FROM web_state WHERE state_key=?',
+        [key]).firstOrNull?['state_value'];
+    Document last = {};
+    if (raw is String) {
+      try {
+        final data = jsonDecode(raw);
+        if (data is Document) last = data;
+      } on FormatException {
+        // A malformed old report must not prevent a new receipt.
+      }
     }
-    return edits;
+    final calls = last['calls'] is int ? last['calls'] as int : 0;
+    // Older turns may finish after a subsequent question. Their actual
+    // usage still counts, but must not overwrite the newer turn's result.
+    final late =
+        last['sourceRevision'] is int && last['sourceRevision'] > revision;
+    const tokens = ['inputTokens', 'outputTokens', 'cacheReadTokens'];
+    final report = <String, dynamic>{
+      'calls': calls + attempts,
+      for (final field in tokens)
+        if (attempts == 0 && last[field] is int)
+          field: last[field]
+        else if (usage['requestCount'] == attempts &&
+            usage[field] is int &&
+            (calls == 0 || last[field] is int))
+          field: (calls == 0 ? 0 : last[field] as int) + (usage[field] as int),
+      if (late) ...{
+        for (final field in [
+          'time',
+          'sessionId',
+          'messageId',
+          'sourceRevision',
+          'added',
+          'updated',
+          'duplicates',
+          'protected',
+          'protectedIds',
+          'status'
+        ])
+          if (last.containsKey(field)) field: last[field],
+      } else ...{
+        'time': DateTime.now().millisecondsSinceEpoch,
+        'sessionId': sessionId,
+        'messageId': questionId,
+        'sourceRevision': revision,
+        for (final field in ['added', 'updated', 'duplicates', 'protected'])
+          if (receipt[field] is int && receipt[field] > 0)
+            field: receipt[field],
+        if (receipt['protectedIds'] != null)
+          'protectedIds': receipt['protectedIds'],
+        if (receipt['status'] is String)
+          'status': receipt['status']
+        else if (receipt['stopped'] == true)
+          'status': '已停止'
+        else if (receipt['invalid'] == true)
+          'status': '提取结果无效'
+        else if (receipt['failed'] == true)
+          'status': '检查失败',
+      },
+    };
+    return {key: jsonEncode(report)};
   }
+
+  Future<void> _reportMemorySkipped({
+    required String sessionId,
+    required String questionId,
+    required int revision,
+    required String status,
+    required bool Function() authorized,
+  }) =>
+      _writeManagedState(() => authorized()
+          ? _memoryReceipt(
+              sessionId, questionId, revision, {'status': status}, const {}, 0)
+          : <String, String>{});
 
   Future<Document> _extractMemory({
     required bool managed,
@@ -101,6 +125,9 @@ extension _MemoryMaintenance on AiAndServicesRoutes {
     required String deviceName,
     required Document provider,
     required List<String> sentences,
+    required Document? comparisonProvider,
+    required Map<String, String> comparison,
+    required bool Function() comparisonAllowed,
     required String rules,
     required Completer<void> stop,
     required bool Function() authorized,
@@ -108,41 +135,80 @@ extension _MemoryMaintenance on AiAndServicesRoutes {
   }) async {
     final usage = ModelUsage();
     final review = AutomaticMemory();
-    bool current() => !stop.isCompleted && authorized() && allowed();
+    // A second service never receives an old memory. If extraction is
+    // assigned elsewhere, only the original chat provider can compare the
+    // selected facts to text it already received during this exact turn.
+    final compare = comparisonProvider != null && comparison.isNotEmpty;
+    final together = compare &&
+        const ['id', 'baseUrl', 'protocol', 'model', 'apiKey']
+            .every((key) => provider[key] == comparisonProvider[key]);
+    final ids = comparison.keys.toList();
+    bool current() =>
+        !stop.isCompleted &&
+        authorized() &&
+        allowed() &&
+        (!compare || comparisonAllowed());
     void check() {
       if (!current()) throw const ConversationConflict();
       _verifyMemorySource(source);
     }
 
-    var called = false;
-    // The stream's credential watcher ends with the reply. A separate
-    // deadline also bounds a provider which never stops sending fragments.
-    final watch = managed
-        ? Timer.periodic(const Duration(seconds: 1), (timer) {
-            if (timer.tick >= 60 || !current()) {
-              timer.cancel();
-              if (!stop.isCompleted) stop.complete();
-            }
-          })
-        : null;
-    final unsubscribe = managed ? auth.onCredentialsChanged(authorized) : null;
-    try {
+    var attempts = 0;
+    Future<String> ask(Document target, String prompt, Document data) {
       check();
-      called = true;
-      final raw = await _completeOnce(
-          provider: provider,
+      return _completeOnce(
+          provider: target,
+          beforeFirstSend: () async {
+            check();
+            attempts++;
+          },
           usage: usage,
           allowed: current,
           abort: stop.future,
-          systemPrompt:
-              '${rules.isEmpty ? MemoryEvidence.defaultRules : rules} ${MemoryEvidence.constraints}',
+          maxTokens: null,
+          timeout: chatIdleTimeout,
+          systemPrompt: prompt,
           messages: [
-            {
-              'role': 'user',
-              'content': jsonEncode({'sentences': sentences})
-            }
+            {'role': 'user', 'content': jsonEncode(data)}
           ]);
-      final selected = MemoryEvidence.selected(raw, sentences);
+    }
+
+    // Requests use the ordinary stream idle timeout. A long but advancing
+    // response remains valid. Revocation still cancels an idle connection.
+    final watch = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!current()) {
+        timer.cancel();
+        if (!stop.isCompleted) stop.complete();
+      }
+    });
+    final unsubscribe = auth.onCredentialsChanged(authorized);
+    try {
+      final prompt = '${rules.isEmpty ? MemoryEvidence.defaultRules : rules} '
+          '${MemoryEvidence.constraints}${together ? MemoryEvidence.relations : ''}';
+      final input = MemoryEvidence.input(sentences);
+      if (together) input['memories'] = comparison.values.toList();
+      String raw;
+      try {
+        raw = await ask(provider, prompt, input);
+      } on ModelInputTooLarge {
+        // A reading aid must never displace actual evidence. Only retry
+        // a local preflight, never a request already sent to the provider.
+        if (attempts != 0 || input.remove('clauseGuide') == null) rethrow;
+        raw = await ask(provider, prompt, input);
+      }
+      var selected = MemoryEvidence.selected(raw, sentences,
+          comparisonIds: together ? ids : const [], original: source.question);
+      if (compare && !together && selected.isNotEmpty) {
+        final decision =
+            await ask(comparisonProvider, MemoryEvidence.comparisonRules, {
+          'facts': [
+            for (final fact in selected)
+              {'text': fact.text, 'correction': fact.correction}
+          ],
+          'memories': comparison.values.toList(),
+        });
+        selected = MemoryEvidence.reconciled(decision, selected, ids);
+      }
       int? seq;
       void save() {
         check();
@@ -159,14 +225,16 @@ extension _MemoryMaintenance on AiAndServicesRoutes {
         }
       }
 
-      if (managed) {
-        await _writeManagedState(() {
-          save();
-          return _memoryReceipt(source, review.receipt, usage.totals);
-        });
-      } else {
-        await db.writeTxn(save);
-      }
+      await _writeManagedState(() {
+        save();
+        return {
+          for (final entry in review.locals.entries)
+            'personal-memory-v1.${entry.key}': jsonEncode(entry.value),
+          if (managed)
+            ..._memoryReceipt(source.session, source.questionId,
+                source.revision, review.receipt, usage.totals, attempts),
+        };
+      });
       if (seq != null) {
         eventBus.publish(CloudSyncEvent(
             seq: seq!,
@@ -182,7 +250,12 @@ extension _MemoryMaintenance on AiAndServicesRoutes {
             ],
             timestampMs: DateTime.now().millisecondsSinceEpoch));
       }
-      return {...review.receipt, 'usage': usage.totals};
+      return {
+        ...review.receipt,
+        'sessionId': source.session,
+        'messageId': source.questionId,
+        'usage': usage.totals
+      };
     } catch (error) {
       final failure = {
         'failed': true,
@@ -190,18 +263,26 @@ extension _MemoryMaintenance on AiAndServicesRoutes {
             error is ConversationConflict ||
             error is ServicesChanged)
           'stopped': true,
-        if (error is FormatException) 'invalid': true,
+        if (error is ModelInputTooLarge)
+          'status': '检查所需内容超过当前模型窗口，未修改记忆'
+        else if (error is AiFailure && error.code == 'model_length')
+          'status': '检查输出未完成，未修改记忆'
+        else if (error is FormatException && error is! AiFailure)
+          'invalid': true,
+        'sessionId': source.session,
+        'messageId': source.questionId,
         'usage': usage.totals,
       };
-      if (managed && called && authorized()) {
+      if (managed && authorized()) {
         await _writeManagedState(() => authorized()
-            ? _memoryReceipt(source, failure, usage.totals)
+            ? _memoryReceipt(source.session, source.questionId, source.revision,
+                failure, usage.totals, attempts)
             : <String, String>{});
       }
       return failure;
     } finally {
-      watch?.cancel();
-      unsubscribe?.call();
+      watch.cancel();
+      unsubscribe();
     }
   }
 }

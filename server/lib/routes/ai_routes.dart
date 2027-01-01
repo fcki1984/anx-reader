@@ -242,9 +242,9 @@ class AiAndServicesRoutes {
         if (p is! Map) return jsonError(400, 'bad_provider', '请检查模型配置。');
         final limit = p['contextLimit'];
         if (limit != null &&
-            (limit is! int || limit < 1024 || limit > 10000000))
+            (limit is! int || limit < 1 || limit > 9007199254740991))
           return jsonError(
-              400, 'context_limit', '上下文限制应为 1024 到 10000000 之间的整数。');
+              400, 'context_limit', '上下文窗口应为有效的正整数。');
       }
     }
     final int seq;
@@ -1312,6 +1312,7 @@ class AiAndServicesRoutes {
     int? questionIndex;
     var revisiting = retry != null;
     final pins = ChatPins(body['pinnedReferences']);
+    String? retainedSummary;
     final questionPositions = <String, int>{};
     Map memoryAnchors = const {};
     final images = <({String mime, String data})>[];
@@ -1346,6 +1347,7 @@ class AiAndServicesRoutes {
           tip: questionIndex,
           includeCurrentImage: images.isNotEmpty,
           questionPositions: questionPositions,
+          onSummary: (value) => retainedSummary = value,
           pins: pins);
       if (rawMessages.isEmpty || rawMessages.last['role'] != 'user')
         throw const ConversationConflict();
@@ -1474,7 +1476,11 @@ class AiAndServicesRoutes {
     final childId = body['bookAgent'], memoryId = body['memoryAgent'];
     Document? child(Object? id, {String? follow}) {
       if (id is! String || id.trim().isEmpty) return null;
-      if (follow != null) return configStore.forTask(follow, expected: id);
+      if (follow != null) {
+        final chosen = configStore.forTask(follow, expected: id);
+        if (chosen == null || follow == 'memory') return chosen;
+        return {...chosen, '_chatSnapshot': true, '_chatTask': follow};
+      }
       final Document? p;
       try {
         p = id.startsWith('[')
@@ -1562,18 +1568,18 @@ class AiAndServicesRoutes {
     final memoryEffort = memoryDefault != null
         ? (memoryAgent?['effort'] ?? 'auto')
         : body['memoryEffort'] ?? 'auto';
-    if (memoryId != null &&
-        (memoryRules is! String ||
-            memoryRules.length > 1000 ||
+    // A changed extraction destination cancels only this background task.
+    // The main conversation and its explicit grants are checked separately.
+    final extractRequested = memoryId != null &&
+        committed != null && memoryAgent != null &&
+        !(memoryRules is! String ||
             !const ['auto', 'low', 'medium', 'high'].contains(memoryEffort) ||
             (body['memoryTarget'] != null &&
                 body['memoryTarget'] !=
                     jsonEncode([
-                      memoryAgent?['baseUrl'],
-                      memoryAgent?['protocol']
-                    ])))) {
-      return jsonError(409, 'memory_changed', '自动记忆配置已变化，请核对模型与保存规则。');
-    }
+                      memoryAgent['baseUrl'],
+                      memoryAgent['protocol']
+                    ])));
     final webId = body['webAgent'];
     final webTarget = body['webTarget'];
     final network = body['webSearch'];
@@ -1604,9 +1610,6 @@ class AiAndServicesRoutes {
             jsonEncode([webAgent?['baseUrl'], webAgent?['protocol']])) {
       return jsonError(
           409, 'web_agent_changed', '联网搜索子代理的地址或协议已变化，请重新选择或关闭联网搜索。');
-    }
-    if (memoryId != null && (memoryAgent == null || committed == null)) {
-      return jsonError(400, 'bad_agent', '请在已保存的对话中重新选择可用的模型和权限。');
     }
 
     final useSkills = body['useSkills'] == true;
@@ -1658,9 +1661,12 @@ class AiAndServicesRoutes {
         (provider['models'] as List?)?.contains(modelOverride) != true) {
       return jsonError(400, 'unknown_model', '请选择已配置的模型。');
     }
-    final effectiveProvider = modelOverride != null && modelOverride.isNotEmpty
-        ? CloudServicesConfigStore.forModel(provider, modelOverride)
-        : provider;
+    final effectiveProvider = {
+      ...modelOverride != null && modelOverride.isNotEmpty
+          ? CloudServicesConfigStore.forModel(provider, modelOverride)
+          : provider,
+      '_chatSnapshot': true,
+    };
 
     if (body['chatTarget'] != null &&
         body['chatTarget'] !=
@@ -1690,21 +1696,22 @@ class AiAndServicesRoutes {
       return jsonError(409, 'role_changed', '这个角色已变化，请重新选择。');
     final attachAll = body['memoryEnabled'] == true;
     final memoryAccess = MemoryAccess(db, committed == null ? null : sessionId);
-    bool extractionAllowed() => memoryAccess.allowed(
+    bool extractionAllowed() => extractRequested && memoryAccess.allowed(
         attach: attachAll,
-        webExtractionRules: principal.viaCookie ? memoryRules as String : null,
+        extraction: true,
+        webExtractionRules: principal.viaCookie ? memoryRules : null,
         webExtractionRoute: principal.viaCookie && memoryDefault == null
-            ? jsonEncode([memoryAgent!['id'], memoryAgent['model'],
+            ? jsonEncode([memoryAgent['id'], memoryAgent['model'],
                 memoryAgent['baseUrl'], memoryAgent['protocol']])
             : null);
     if ((principal.viaCookie && body['memory'] != null) ||
         (attachAll &&
             (committed == null && target == null ||
                 !memoryAccess.allowed(attach: true) ||
-                body['memory'] != null)) ||
-        (memoryAgent != null && !extractionAllowed())) {
+                body['memory'] != null))) {
       return jsonError(409, 'memory_changed', '记忆设置已变化，请刷新后核对。');
     }
+    final extractThisTurn = extractionAllowed();
     final activeMemories = attachAll || body['memory'] != null
         ? memoryAccess.active()
         : const <String, String>{};
@@ -1716,7 +1723,6 @@ class AiAndServicesRoutes {
     // Always check these against current cloud state, including pauses.
     final moreMemories = body['additionalMemories'] ?? const [];
     if (moreMemories is! List ||
-        moreMemories.length > 9 ||
         (moreMemories.isNotEmpty &&
             (body['memory'] == null ||
                 body['grants'] is! List ||
@@ -1943,8 +1949,7 @@ class AiAndServicesRoutes {
       final taskDefaults = configStore.loadRawConfig()['ai']['taskDefaults'];
       if (bookAgent == null
           ? taskDefaults is Map && taskDefaults['bookAgent'] != null
-          : jsonEncode(child(childId, follow: 'bookAgent')) !=
-              jsonEncode(bookAgent)) {
+          : !configStore.providerCurrent(bookAgent)) {
         throw const ConversationConflict();
       }
     }
@@ -2029,7 +2034,6 @@ class AiAndServicesRoutes {
         {void Function()? verify,
         bool oneTurn = false,
         AdjacentReadingSource? adjacent}) async {
-      final follow = backend.startsWith('web:') ? 'webAgent' : 'bookAgent';
       String branchScope() {
         if (committed == null || questionIndex == null) return '';
         final messages = committed['messages'] as List? ?? const [];
@@ -2087,7 +2091,7 @@ class AiAndServicesRoutes {
         verify?.call();
         if (stop.isCompleted ||
             !authorized() ||
-            jsonEncode(child(id, follow: follow)) != jsonEncode(worker)) {
+            !configStore.providerCurrent(worker)) {
           throw const ConversationConflict();
         }
         if (verify == null) _stored(sessionId, revision);
@@ -2111,6 +2115,12 @@ class AiAndServicesRoutes {
                   provider: worker,
                   usage: call,
                   systemPrompt: ReadingAgents.instruction,
+                  allowed: () {
+                    // The grant or source can change in the RPM queue or
+                    // while a provider rejects an optional generation field.
+                    check();
+                    return true;
+                  },
                   messages: [
                     {'role': 'user', 'content': input}
                   ],
@@ -2182,7 +2192,7 @@ class AiAndServicesRoutes {
           // Do not change executors, retry a search or use this for book data.
           if (webAgent == null || failure.code != 'agent_format') rethrow;
           checkWeb();
-          if (jsonEncode(child(webId, follow: 'webAgent')) != jsonEncode(webAgent)) {
+          if (!configStore.providerCurrent(webAgent)) {
             throw const ConversationConflict();
           }
           results = rankedWebEvidence(searches);
@@ -2436,20 +2446,36 @@ class AiAndServicesRoutes {
             effectiveProvider, authorized)
         : null;
     final transientInputTokens = estimateChatTokens(turnBuf.toString().trim());
+    final limit = effectiveProvider['contextLimit'] as int? ?? 256000;
+    final int output;
+    try {
+      output = modelOutputReserve(effectiveProvider);
+    } on ModelInputTooLarge {
+      return jsonError(400, 'context_limit', '模型输出上限必须小于上下文窗口。请调整输出上限或窗口后重试。');
+    }
+    final framingData = [
+      systemPrompt,
+      ...pins.positions.keys,
+      for (final name in tools.keys.toList()..sort())
+        [name, tools[name]!.description, tools[name]!.schema],
+    ];
+    final framing = estimateChatTokens(jsonEncode(framingData)) + 256 + 48 * tools.length;
     Document? appliedSummary;
     if (autoSummary != null && committed != null && retry == null) {
       final current = committed['messages'][questionIndex!] as Map;
       final pending = estimateChatTokens(current['content'] as String) +
           transientInputTokens + 1536 * images.length + 8;
       appliedSummary = await autoSummary.before(
-          committed, questionIndex, pending, memoryPlan.tokens, stop);
+          committed, questionIndex, pending, memoryPlan.tokens, stop, overhead: framing,
+          prefix: jsonEncode([framingData, memoryPlan.ordered]));
       if (appliedSummary != null && autoSummary.current(revision as int)) {
         committed['contextSummary'] = appliedSummary;
         questionPositions.clear();
         pins.positions.clear();
         rawMessages = ConversationCodec.prompt(committed,
             tip: questionIndex, includeCurrentImage: images.isNotEmpty,
-            questionPositions: questionPositions, pins:pins);
+            questionPositions: questionPositions,
+            onSummary: (value) => retainedSummary = value, pins:pins);
         memoryPlan = ChatMemories(attachAll ? activeMemories : const {},
             memoryAnchors, questionPositions, rawMessages.length - 1);
       }
@@ -2465,24 +2491,16 @@ class AiAndServicesRoutes {
       };
     }
     final recalled = <List<String>>[];
-    if (committed != null && body['recall'] is Map) {
-      final limit = effectiveProvider['contextLimit'] as int? ?? 256000;
-      final output =
-          (effectiveProvider['maxTokens'] as int? ?? 2048).clamp(1, limit ~/ 4);
-      final overhead = estimateChatTokens(jsonEncode([
-            systemPrompt,
-            ...pins.positions.keys,
-            for (final entry in tools.entries)
-              [entry.key, entry.value.description, entry.value.schema]
-          ])) +
-          256 +
-          48 * tools.length +
-          memoryPlan.tokens;
-      recalled.addAll(recallTurns(
-          committed, questionIndex!, lastUserText, rawMessages,
-          inputBudget: limit - output - 1536 * images.length,
-          overhead: overhead,
-          options: body['recall']));
+    if (committed != null) {
+      final overhead = framing + memoryPlan.tokens;
+      final budget = limit - output - 1536 * images.length;
+      autoSummary?.applyHandoff(committed, questionIndex!, rawMessages,
+          budget: budget, overhead: overhead);
+      if (body['recall'] is Map) {
+        recalled.addAll(recallTurns(
+            committed, questionIndex!, lastUserText, rawMessages,
+            inputBudget: budget, overhead: overhead, options: body['recall']));
+      }
     }
     final sessionTitle = body['sessionTitle']?.toString().trim() ?? '';
 
@@ -2539,7 +2557,7 @@ class AiAndServicesRoutes {
       sessionId: sessionId,
       thoughtKey: target?.record.noteKey,
     );
-    if (memoryAgent != null) _memoryTasks[task] = memoryStop;
+    if (extractThisTurn) _memoryTasks[task] = memoryStop;
     final unsubscribe = auth.onCredentialsChanged(authorized);
     // Also cover expiry and external CLI resets during upstream silence.
     // Only check the indexed credential. Never touch last_seen.
@@ -2563,8 +2581,26 @@ class AiAndServicesRoutes {
       logs?.record(LogCategory.chat, durationMs:chatClock.elapsedMilliseconds,
           code:logError, cancelled:cancelled);
     }
+    final usage = ModelUsage();
+    var firstTrim = 0, trimmed = 0;
+    Document turnUsage([Object? reason]) => {
+          if (reason == 'model_length') 'outputLimited': true,
+          if (reason == 'model_context_limit') 'contextLimited': true,
+          ...usage.totals,
+          if (trimmed > 0) 'trimmedMessages': trimmed,
+          if (autoSummary?.receipt case final receipt?) 'compaction': receipt,
+          if (memoryPlan.tokens > 0) 'memoryInputTokens': memoryPlan.tokens,
+          if (searchUsage.isNotEmpty) 'searchRequests': searchUsage,
+        };
     void sendEvent(String eventName, Map<String, dynamic> data) {
       if (eventName == 'error') logError = data['code'] as String? ?? 'failed';
+      if ((eventName == 'error' || eventName == 'stopped') &&
+          !data.containsKey('usage') && (usage.totals['requestCount'] > 0 ||
+              trimmed > 0 || searchUsage.isNotEmpty || autoSummary?.receipt != null)) {
+        // A provider can report billable tokens even without any public
+        // text. Keep this on the attempt, without inserting a fake answer.
+        data = {...data, 'usage': turnUsage(data['code'])};
+      }
       if (eventName == 'error' || eventName == 'done' || eventName == 'stopped') {
         recordChat(cancelled:eventName == 'stopped' && data['interruption'] != 'interrupted');
       }
@@ -2580,13 +2616,6 @@ class AiAndServicesRoutes {
       var publicDeltas = PublicChatDeltas(captureFollowUps: inlineSuggestions);
       var resetText = false;
       List<Document> steps = initialSteps;
-      final usage = ModelUsage();
-      var firstTrim = 0;
-      Document turnUsage() => {
-            ...usage.totals,
-            if (memoryPlan.tokens > 0) 'memoryInputTokens': memoryPlan.tokens,
-            if (searchUsage.isNotEmpty) 'searchRequests': searchUsage,
-          };
       var saved = <String, dynamic>{};
       try {
         sendEvent('started', {'requestId': requestId});
@@ -2613,8 +2642,8 @@ class AiAndServicesRoutes {
             images: images,
             tools: tools,
             chatTurn: committed != null || target != null,
-            toolCompactionThreshold: autoSummary?.toolThreshold,
-            onToolCompaction: autoSummary?.toolSummary,
+            toolCompactionPolicy: autoSummary == null
+                ? null : () => autoSummary.toolPolicy(lastUserText),
             onToolFinished: (name, code, duration) => logs?.record(
                 name == 'search_web' ? LogCategory.search : LogCategory.tool,
                 durationMs: duration,
@@ -2652,6 +2681,7 @@ class AiAndServicesRoutes {
                   },
             usage: usage,
             onTrim: (removed) {
+              trimmed += removed;
               if (usage.totals['requestCount'] == 0) firstTrim += removed;
               recalled.clear();
               sendEvent('context', {'removed': removed});
@@ -2659,6 +2689,7 @@ class AiAndServicesRoutes {
             abort: stop.future,
             systemPrompt: systemPrompt,
             messages: rawMessages,
+            retainedSummary: retainedSummary,
             pinnedReferences: pins.positions,
             memoryReferences: memoryPlan.references,
             // Even a failed first dispatch can precede a later question.
@@ -2709,7 +2740,11 @@ class AiAndServicesRoutes {
           if (!stop.isCompleted) {
             interruptionError = !memoryCurrent() || !permission.current() || !(pageStillCurrent?.call() ?? true)
                 ? {'code':'settings_changed','message':'授权或材料已变化，已停止后续请求。'}
-                : AiFailure.upstream('model',e).details;
+                : e is ModelInputTooLarge
+                    ? AiFailure('model_context_limit').details
+                    : e is ServicesChanged
+                        ? {'code':'settings_changed','message':'模型或权限已变化，请核对后重试。'}
+                        : AiFailure.upstream('model',e).details;
           }
         }
         if (!authorized()) return;
@@ -2828,9 +2863,10 @@ class AiAndServicesRoutes {
                     0, (n, m) => n + estimateChatTokens(m['content']!) + 8)
                 : 0;
             sessionPayload['_answerUsage'] = {
-              ...turnUsage(),
+              ...turnUsage(interruptionError?['code']),
               if (inputText > transientInputTokens)
-                'historyInputTokens': inputText - transientInputTokens,
+                'historyInputTokens': inputText - transientInputTokens +
+                    (firstTrim > 0 && retainedSummary != null ? estimateChatTokens(retainedSummary!) : 0),
               if (transientInputTokens > 0)
                 'transientInputTokens': transientInputTokens,
             };
@@ -2872,7 +2908,8 @@ class AiAndServicesRoutes {
             _background(() => assistance.after(savedRevision, assistantId));
           }
           if (autoSummary != null && interruption == null) {
-            _background(() => autoSummary.after(savedRevision, assistantId, recalled));
+            _background(() => autoSummary.after(savedRevision, assistantId,
+                recalled, submissionId: turn?.submissionId));
           }
           eventBus.publish(CloudSyncEvent(
               seq: savedRevision,
@@ -2884,17 +2921,26 @@ class AiAndServicesRoutes {
               timestampMs: nowMs));
         }
 
+        void skippedMemory(String status) {
+          if (!managed || memoryId == null || committed == null ||
+              retry != null || interruption != null || saved['revision'] is! int) return;
+          final questionId = committed['messages'][questionIndex!]['id'] as String;
+          _background(() => _reportMemorySkipped(
+              sessionId: sessionId, questionId: questionId,
+              revision: saved['revision'] as int, status: status, authorized: authorized));
+        }
         if (memoryStop.isCompleted) {
+          skippedMemory('已停止');
           if (!managed) sendEvent('memory', {'skipped': true, 'stopped': true});
-        } else if (memoryAgent != null &&
+        } else if (extractThisTurn && memoryAgent != null &&
             retry == null &&
             interruption == null &&
             saved['revision'] is int &&
-            selectedText.isEmpty &&
-            images.isEmpty &&
             !proposals.any((p) => p['tool'] == 'personal_memory') &&
             body['memory'] == null) {
-          final sentences = MemoryEvidence.sentences(lastUserText);
+          final sentences = MemoryEvidence.sentences(
+              images.isNotEmpty && lastUserText == '已附图片' ? '' : lastUserText,
+              selectedText: selectedText);
           if (sentences.isNotEmpty) {
             final question = (committed!['messages'] as List)[questionIndex!] as Map;
             final source = (
@@ -2912,6 +2958,10 @@ class AiAndServicesRoutes {
                 deviceName: principal.deviceName,
                 provider: {...memoryAgent, 'effort': memoryEffort},
                 sentences: sentences,
+                comparisonProvider: attachAll && memoryPlan.ordered.isNotEmpty
+                    ? effectiveProvider : null,
+                comparison: attachAll ? memoryPlan.ordered : const <String, String>{},
+                comparisonAllowed: () => memoryCurrent() && permission.current(),
                 rules: (memoryRules as String).trim(),
                 stop: memoryStop,
                 authorized: authorized,
@@ -2932,7 +2982,11 @@ class AiAndServicesRoutes {
             }
           } else if (!managed) {
             sendEvent('memory', {'skipped': true, 'added': 0});
+          } else {
+            skippedMemory('没有可提取的独立表达');
           }
+        } else if (managed && !extractThisTurn) {
+          skippedMemory('提取模型或设置已变更，跳过本轮');
         } else if (!managed && memoryAgent != null) {
           sendEvent('memory', {'skipped': true, 'added': 0});
         }
@@ -2944,7 +2998,7 @@ class AiAndServicesRoutes {
           if (recalled.isNotEmpty) 'recalled': recalled,
           if (memoryCount != null) 'memoryCount': memoryCount,
           'configRevision': effectiveProvider['_revision'],
-          if (usage.totals.isNotEmpty) 'usage': turnUsage(),
+          'usage': turnUsage(interruptionError?['code']),
           if (interruption != null) 'interruption': interruption,
           'text': finalText,
           'citations': target == null ? citations : const [],
@@ -3033,7 +3087,6 @@ class AiAndServicesRoutes {
                 jsonEncode({'body': method.trim(), 'request': sample.trim()})
           }
         ],
-        maxTokens: 2048,
         timeout: const Duration(minutes: 2),
       );
       final answer =
@@ -3164,6 +3217,11 @@ class AiAndServicesRoutes {
         (provider['baseUrl'] ?? '').toString().trim().isEmpty) {
       return jsonError(400, 'ai_not_configured', '请先配置会话模型。');
     }
+    try {
+      plan.forProvider(provider);
+    } on ModelInputTooLarge {
+      return jsonError(400, 'context_limit', '摘要输出上限过大，未给模型留出输入空间。请调整压缩设置或模型窗口。');
+    }
     final expected = plan.values['target'];
     if (plan.route.isNotEmpty &&
         expected != null &&
@@ -3180,8 +3238,10 @@ class AiAndServicesRoutes {
       final session = ConversationCodec.web(stored, revision);
       // Rebuild from the selected branch's original messages. The committed
       // checkpoint stays in the database until a successful conditional PUT.
-      if (!automatic && body['rebuild'] == true)
+      if (!automatic && body['rebuild'] == true) {
         session.remove('contextSummary');
+        session.remove('contextSummaries');
+      }
       final messages = session['messages'] as List;
       final leaves = session['leaves'] ?? [messages.length - 1];
       final tip = automatic && body['messageId'] != null
@@ -3234,6 +3294,7 @@ class AiAndServicesRoutes {
         if (!stop.isCompleted) stop.complete();
       });
       try {
+        final compactDecision = <String, dynamic>{'stage': automatic ? 'between' : 'manual'};
         final result = await compactBranch(session, tip, (batch) async {
           if (!current()) throw const ConversationConflict();
           return _summarizeBatch(provider!, plan, batch, stop, current);
@@ -3241,17 +3302,19 @@ class AiAndServicesRoutes {
             settings: plan,
             memoryTokens: memoryTokens,
             limit: conversation?['contextLimit'] as int? ?? 256000,
-            outputReserve: (conversation?['maxTokens'] as int? ?? 2048).clamp(
-                1, (conversation?['contextLimit'] as int? ?? 256000) ~/ 4),
-            pending: body['pending'] is int
-                ? (body['pending'] as int).clamp(0, 10000000)
+            decision: compactDecision,
+            outputReserve: modelOutputReserve(conversation ?? const {}),
+            pending: body['pending'] is int && body['pending'] > 0
+                ? body['pending'] as int
                 : 0);
         if (!current()) throw const ConversationConflict();
-        return jsonOk({'ok': true, ...result});
+        return jsonOk({'ok': true, ...result, 'decision': compactDecision});
       } on ConversationConflict {
         rethrow;
       } on ModelInputTooLarge {
         return jsonError(400, 'context_limit', '单轮超出上限，未更改原文。');
+      } on AiFailure catch (error) {
+        return jsonError(502, error.code, error.message);
       } on FormatException {
         return jsonError(400, 'incomplete_turn', '缺少完整的早期轮次或模型未返回有效摘要。');
       } catch (_) {
@@ -3271,11 +3334,11 @@ class AiAndServicesRoutes {
     try {
       final summary = await _completeOnce(
         provider: provider,
-        systemPrompt: '请将以下阅读对话压缩为一段结构化中文摘要（保留核心结论、关键书内引文与未解答问题，300 字以内）。',
+        systemPrompt: '请将以下阅读对话压缩为一段结构化中文摘要，保留核心结论、关键书内引文与未解答问题。',
         messages: [
           {'role': 'user', 'content': messages},
         ],
-        maxTokens: 512,
+        maxTokens: plan.requestedOutput > 0 ? plan.requestedOutput : null,
       );
       return jsonOk({'ok': true, 'summary': summary.trim()});
     } catch (e) {
@@ -3287,7 +3350,8 @@ class AiAndServicesRoutes {
     required Map<String, dynamic> provider,
     required String systemPrompt,
     required List<Map<String, String>> messages,
-    int maxTokens = 512,
+    int? maxTokens,
+    Future<void> Function()? beforeFirstSend,
     ModelUsage? usage,
     bool Function()? allowed,
     Future<void>? abort,
@@ -3297,7 +3361,8 @@ class AiAndServicesRoutes {
     await streamModel(
       _http,
       access: configStore,
-      provider: {...provider, 'maxTokens': maxTokens},
+      provider: {...provider, if (maxTokens != null) 'maxTokens': maxTokens},
+      beforeFirstSend: beforeFirstSend,
       usage: usage,
       allowed: allowed,
       abort: abort,

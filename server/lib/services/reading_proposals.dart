@@ -124,8 +124,8 @@ Map<String, (String, Json)> _proposalSpecs({bool? forBook, int? memoryCount}) {
     ),
     'personal_memory': (
       memoryCount == 0
-          ? 'Add one personal memory with text up to 500 characters. No existing memories were supplied for editing.'
-          : 'Add a personal memory (omit ids), edit or delete (one id), or merge (two or more ids if supplied). Use only IDs supplied this turn. Give complete text up to 500 characters for every action except delete.',
+          ? 'Add one personal memory with complete text. No existing memories were supplied for editing.'
+          : 'Add a personal memory (omit ids), edit or delete (one id), or merge (two or more ids if supplied). Use only IDs supplied this turn. Give complete text for every action except delete.',
       _object({
         'action': _options(switch (memoryCount) {
           0 => 'add',
@@ -133,7 +133,7 @@ Map<String, (String, Json)> _proposalSpecs({bool? forBook, int? memoryCount}) {
           _ => 'add edit delete merge'
         }),
         if (memoryCount != 0) 'ids': _list,
-        'text': {..._text, 'maxLength': 500}
+        'text': _text
       }, [
         'action',
         if (memoryCount == 0) 'text'
@@ -1006,10 +1006,6 @@ class _Proposal {
         sources.add(
             (source['sessionId'] as String, source['messageId'] as String));
       }
-    }
-    if (sources.length > 20) {
-      throw const ToolInputError(
-          'A merged memory can retain up to 20 distinct sources. Choose a smaller set so no sources are lost.');
     }
     // A numeric identity is required by native memory records. Bind the new
     // id to this proposal so a second confirmation cannot create another.

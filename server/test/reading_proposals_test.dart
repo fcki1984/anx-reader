@@ -172,9 +172,7 @@ void main() {
     final fields = memory.schema['properties'];
     expect(fields['action']['enum'], ['add']);
     expect(fields.containsKey('ids'), isFalse);
-    expect(fields['text']['maxLength'], 500);
-    await expectLater(memory.invoke({'action': 'add', 'text': '字' * 501}),
-        throwsFormatException);
+    expect(fields['text'].containsKey('maxLength'), isFalse);
     await expectLater(
         memory.invoke({
           'action': 'delete',
@@ -182,9 +180,11 @@ void main() {
         }),
         throwsFormatException);
     expect(proposals, isEmpty);
-    await memory.invoke({'action': 'add', 'text': '字' * 500});
+    await memory.invoke({'action': 'add', 'text': '字' * 9000});
     expect(proposals, hasLength(1));
     expect(records('memories'), isEmpty);
+    await apply(proposals.single, scope: key);
+    expect(records('memories').values.single['text'], '字' * 9000);
     final one = <String, ReaderTool>{};
     addProposalTools(one,
         db: app.db,
@@ -333,7 +333,7 @@ void main() {
   test('proposal edits and merges retain distinct original question sources',
       () async {
     final sources = [
-      for (final i in [1, 2]) {'sessionId': 's', 'messageId': 'q$i'}
+      for (var i = 1; i <= 42; i++) {'sessionId': 's', 'messageId': 'q$i'}
     ];
     await app.db.writeTxn(() {
       app.db.putReadingDataRecordsInTxn(
@@ -346,7 +346,7 @@ void main() {
                   jsonEncode({
                     'text': 'original-$i',
                     'tags': ['tag-$i'],
-                    'sources': sources.take(i).toList()
+                    'sources': i == 1 ? [sources.first] : sources
                   })).toJson()
           });
     });

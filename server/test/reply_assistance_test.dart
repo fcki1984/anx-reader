@@ -759,6 +759,12 @@ void main() {
       expect(ready['policyStamp'], 'first-policy');
       expect(ready['checkpoint'],
           {'throughId': originalAnswer, 'text': compactAnswer});
+      final firstReceipt = await receipt();
+      expect(firstReceipt['messageId'], originalAnswer);
+      expect(firstReceipt['compaction']['decisions'].single,
+          ready['decisions'].last);
+      expect(firstReceipt['compaction']['decisions'].single['stage'], 'after');
+      expect(firstReceipt['assistance'], isNotNull);
       expect(calls('compact'), 1);
       expect(calls('naming'), 1);
       headers = await visit();
@@ -772,6 +778,7 @@ void main() {
           jsonEncode(requests.lastWhere((r) => r['model'] == 'reader'));
       expect(nextPrompt, contains(compactAnswer));
       expect(nextPrompt, isNot(contains('记录这一长段资料')));
+      expect((await receipt())['compaction'], firstReceipt['compaction']);
       expect(calls('compact'), 1);
       expect(calls('naming'), 1);
     });
@@ -789,20 +796,20 @@ void main() {
         'PUT', 'ai/sessions/$sid', {...named, 'customTitle': '来自其他页面'});
     summary.release();
     await summary.sent.future.timeout(timeout);
-    // Probe the same compressor lock. There is only one short manual group,
-    // so the idle probe can never dispatch another summarization request.
+    // A one-character allowance cannot fit even the opening JSON envelope.
+    // Probe the same compressor lock without dispatching another request.
     final watch = Stopwatch()..start();
     while (true) {
       final check = await open('POST', 'ai/compress', {
         'sessionId': sid,
         'revision': edit['seq'],
         'tip': 1,
-        'settings': {'route': 'default'},
+        'settings': {'route': 'default', 'material': 1},
         'job': 'idle-probe',
       });
       final result = jsonDecode(await check.readAsString());
       if (result['error'] != 'compression_busy') {
-        expect(result['error'], 'incomplete_turn');
+        expect(result['error'], 'context_limit');
         break;
       }
       if (watch.elapsed > timeout) fail('Compressor did not settle');
@@ -810,6 +817,7 @@ void main() {
     }
     expect(await report(), isEmpty);
     expect((await session())['customTitle'], '来自其他页面');
+    expect((await receipt())['compaction'], isNull);
     expect(calls('compact'), 1);
   });
 }

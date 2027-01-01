@@ -4,6 +4,7 @@ import { libraryStorageKey } from './client';
 import type { UseQueryResult } from '@tanstack/react-query';
 import type { AiSession, CloudServicesConfig } from './types';
 import { modelTargets } from './optionalModels';
+import { outputWarnings } from './modelParameters';
 import { hasNewChatDraft } from './useChatDraft';
 import { requireScene, sceneOff, useSceneEnabled } from './scenePermissions';
 
@@ -66,6 +67,7 @@ function catalog(config?: CloudServicesConfig) {
     : ai?.providers.find((provider) => provider.id === ai.activeProviderId);
   return {
     choices,
+    warnings: outputWarnings(ai?.providers ?? [], choices),
     scene: choices.find((c) => c.id === pair(scene?.id, scene?.model)),
     providers: ai?.providers,
   };
@@ -159,6 +161,7 @@ export function useChatModel(
   let expected = raw;
   return {
     choices: models.choices,
+    warnings: models.warnings,
     issue: enabled ? modelIssue : sceneOff('chat'),
     modelIssue,
     enabled,

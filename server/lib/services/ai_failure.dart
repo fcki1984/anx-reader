@@ -25,8 +25,11 @@ class AiFailure extends FormatException {
     'format': '返回的数据无法读取，请检查接口格式。',
     'empty': '未返回回复正文，请重试。',
     'http': '请求未被接受，请检查接口地址和配置。',
+    'length': '达到输出长度上限，回复未完成。可以继续提问或调整模型输出上限。',
   };
   static const _tools = {
+    'model_context_limit': '主模型已达到上下文上限，回复未完成。请缩短材料或选用更大窗口的模型。',
+    'agent_context_limit': '检索子代理已达到上下文上限，未能完成检索。',
     'tool_untested': '已获授权，本次未调用，尚未验证。',
     'tool_confirmation': '修改操作需要单独提出并确认，自检时不执行。',
     'tool_external': '自检时不调用其他服务，尚未验证。',

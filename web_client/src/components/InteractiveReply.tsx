@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import type { AiChatMessage, AiCitation } from '../api/types';
 import { ReadingMarkdown } from './ReadingMarkdown';
 import { cardExport, citationNumbers, replyBlocks, type Item, type ListBlock } from './replyBlocks';
+import { useTurnBlock } from './turnBlocks';
 
 type Controls = { onPick?: (text: string) => void; onCite: (citation: AiCitation) => void };
 type Sources = { citations?: AiCitation[]; onCite: Controls['onCite'] };
@@ -10,7 +11,10 @@ const action =
 const actions = 'mt-2 flex flex-wrap items-center gap-2';
 
 export function InteractiveReply({
-  message, onPick, onCite, book,
+  message,
+  onPick,
+  onCite,
+  book,
 }: Controls & { message: AiChatMessage; book?: boolean }) {
   const interactive = message.role === 'assistant' && !message.interruption;
   const blocks = useMemo(
@@ -27,17 +31,34 @@ export function InteractiveReply({
         </div>
       );
     return (
-      <section
+      <ReplyList
         key={i + JSON.stringify(block)}
-        aria-label={block.title}
-        data-reply={block.kind}
-        className="my-3 min-w-0 space-y-2 whitespace-normal rounded-xl border border-[var(--anx-outline-variant)] p-3 [overflow-wrap:anywhere]"
-      >
-        <h4 className="font-semibold">{block.title}</h4>
-        <List block={block} onPick={onPick} onCite={onCite} citations={message.citations} />
-      </section>
+        block={block}
+        onPick={onPick}
+        onCite={onCite}
+        citations={message.citations}
+      />
     );
   });
+}
+
+type Preview = Pick<ReturnType<typeof useTurnBlock>, 'preview' | 'clear'>;
+
+function ReplyList({ block, ...props }: Controls & Sources & { block: ListBlock }) {
+  const { ref, preview, clear } = useTurnBlock(block);
+  return (
+    <section
+      ref={ref}
+      aria-label={block.title}
+      data-reply={block.kind}
+      className="my-3 min-w-0 space-y-2 whitespace-normal rounded-xl border border-[var(--anx-outline-variant)] p-3 [overflow-wrap:anywhere]"
+    >
+      <h4 data-turn-part="title" className="font-semibold">
+        {block.title}
+      </h4>
+      <List block={block} preview={preview} clear={clear} {...props} />
+    </section>
+  );
 }
 
 function Links({ text, citations, onCite, compare }: Sources & { text: string; compare?: boolean }) {
@@ -96,13 +117,20 @@ function Copy({ label, text }: { label: string; text: string }) {
   );
 }
 
-function List({ block, onPick, ...sources }: Controls & Sources & { block: ListBlock }) {
+function List({
+  block,
+  onPick,
+  preview,
+  clear,
+  ...sources
+}: Controls & Sources & Preview & { block: ListBlock }) {
   const { kind, title, items } = block;
   const [selected, set] = useState<number[]>([]);
   const toggle = (i: number) =>
     set((prev) => (prev.includes(i) ? prev.filter((x) => x !== i) : [...prev, i]));
-  if (kind === 'cards') return <Cards block={block} {...sources} />;
-  if (kind === 'mindmap') return <MapView title={title} items={items} {...sources} />;
+  if (kind === 'cards') return <Cards block={block} preview={preview} clear={clear} {...sources} />;
+  if (kind === 'mindmap')
+    return <MapView title={title} items={items} preview={preview} clear={clear} {...sources} />;
   return (
     <>
       {items.map(({ text }, i) => {
@@ -119,14 +147,19 @@ function List({ block, onPick, ...sources }: Controls & Sources & { block: ListB
                   checked={selected.includes(i)}
                   onChange={() => toggle(i)}
                 />
-                {text}
+                <span data-turn-part={i}>{text}</span>
               </label>
             ) : single ? (
-              <button type="button" className="text-left" onClick={() => sources.onCite(single)}>
+              <button
+                type="button"
+                data-turn-part={i}
+                className="text-left"
+                onClick={() => sources.onCite(single)}
+              >
                 {text}
               </button>
             ) : (
-              <div>{text}</div>
+              <div data-turn-part={i}>{text}</div>
             )}
             <Links {...sources} text={text} compare={kind === 'compare'} />
           </div>
@@ -153,8 +186,13 @@ function List({ block, onPick, ...sources }: Controls & Sources & { block: ListB
   );
 }
 
-function Cards({ block, ...sources }: Sources & { block: ListBlock }) {
-  const [index, go] = useState(0);
+function Cards({ block, preview, clear, ...sources }: Sources & Preview & { block: ListBlock }) {
+  const [chosen, choose] = useState(0);
+  const index = preview?.index ?? chosen;
+  const go = (next: number) => {
+    clear();
+    choose(next);
+  };
   const [shown, reveal] = useState<number[]>([]);
   const [mastered, mark] = useState<number[]>([]);
   const item = block.items[index];
@@ -170,11 +208,23 @@ function Cards({ block, ...sources }: Sources & { block: ListBlock }) {
           已掌握 {mastered.length}/{count}
         </span>
       </div>
-      <div className="font-medium">{item.text}</div>
+      <div data-turn-part={index} className="font-medium">
+        {item.text}
+      </div>
       <Links {...sources} text={item.text} />
+      {preview?.answer && !shown.includes(index) && (
+        <p role="status" className="text-sm text-[var(--anx-primary)]">
+          关键词在这张卡片的答案中。
+        </p>
+      )}
       {shown.includes(index) && (
         <>
-          <div className="border-t border-[var(--anx-outline-variant)] pt-2">{item.answer}</div>
+          <div
+            data-turn-part={'answer-' + index}
+            className="border-t border-[var(--anx-outline-variant)] pt-2"
+          >
+            {item.answer}
+          </div>
           <Links {...sources} text={item.answer!} />
         </>
       )}
@@ -207,19 +257,36 @@ function Cards({ block, ...sources }: Sources & { block: ListBlock }) {
   );
 }
 
-function MapView({ items, title, ...sources }: Sources & { items: Item[]; title: string }) {
+function MapView({
+  items,
+  title,
+  preview,
+  clear,
+  ...sources
+}: Sources & Preview & { items: Item[]; title: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [collapsed, set] = useState<number[]>([]);
   const [open, show] = useState(false);
   const outline =
     '# ' + title + '\n\n' + items.map((item) => '  '.repeat(item.depth) + '- ' + item.text).join('\n');
+  // Temporarily open only the ancestors of the result. A deliberate click
+  // then operates on what the reader is actually seeing.
+  const closedNodes = new Set(collapsed);
+  if (preview != null) {
+    let depth = items[preview.index].depth;
+    for (let i = preview.index - 1; depth && i >= 0; i--) {
+      if (items[i].depth >= depth) continue;
+      closedNodes.delete(i);
+      depth = items[i].depth;
+    }
+  }
   let hidden = Infinity;
   return (
     <>
       {items.map(({ text, depth }, i) => {
         if (depth > hidden) return null;
         const branch = items[i + 1]?.depth > depth;
-        const closed = collapsed.includes(i);
+        const closed = closedNodes.has(i);
         hidden = closed ? depth : Infinity;
         return (
           <div key={i} style={{ paddingInlineStart: depth * 12 }}>
@@ -228,13 +295,20 @@ function MapView({ items, title, ...sources }: Sources & { items: Item[]; title:
                 type="button"
                 className="min-h-10 py-1 text-left"
                 aria-expanded={!closed}
-                onClick={() => set(closed ? collapsed.filter((n) => n !== i) : [...collapsed, i])}
+                onClick={() => {
+                  clear();
+                  if (closed) closedNodes.delete(i);
+                  else closedNodes.add(i);
+                  set([...closedNodes]);
+                }}
               >
                 <span aria-hidden="true">{closed ? '▸ ' : '▾ '}</span>
-                {text}
+                <span data-turn-part={i}>{text}</span>
               </button>
             ) : (
-              <span>· {text}</span>
+              <span>
+                · <span data-turn-part={i}>{text}</span>
+              </span>
             )}
             <Links {...sources} text={text} />
           </div>

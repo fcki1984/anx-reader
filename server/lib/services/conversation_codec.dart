@@ -211,7 +211,8 @@ abstract final class ConversationCodec {
     final choice = _modelChoice(data);
     return {
       for (final entry in data.entries)
-        if (entry.key != 'modelChoice') entry.key: entry.value,
+        if (entry.key != 'modelChoice' && entry.key != '_contextSummaries')
+          entry.key: entry.value,
       if (choice != null) 'modelChoice': choice,
       if (evidence.isNotEmpty) 'evidence': evidence,
     };
@@ -299,6 +300,39 @@ abstract final class ConversationCodec {
     ];
   }
 
+  // A checkpoint is a view of the original path through a completed answer.
+  // Keep the older boundaries so editing an earlier question or switching
+  // branches cannot silently discard the summary for the original branch.
+  static Map<String, Document> _summaries(Document session) {
+    final values = session['_contextSummaries'] ?? session['contextSummaries'];
+    return {
+      for (final entry in [
+        if (values is List) ...values,
+        session['contextSummary'],
+      ])
+        if (entry case {'throughId': String id, 'text': String text}
+            when id.isNotEmpty && text.trim().isNotEmpty)
+          id: {'throughId': id, 'text': text}
+    };
+  }
+
+  static bool _validFrontier(Map m) =>
+      m['role'] == 'assistant' &&
+      m['internal'] != true &&
+      m['interruption'] == null &&
+      m['content'] is String &&
+      (m['content'] as String).trim().isNotEmpty;
+
+  static Document? summaryForPath(Document session, List<Document> path) {
+    final summaries = _summaries(session);
+    if (summaries.isEmpty) return null;
+    for (final row in path.reversed) {
+      final match = summaries[row['id']];
+      if (match != null && _validFrontier(row)) return match;
+    }
+    return null;
+  }
+
   /// Reconstruct the path from the committed question, never a browser's
   /// flattened view of siblings, old images or tool output.
   static List<Map<String, String>> prompt(Document session,
@@ -306,13 +340,11 @@ abstract final class ConversationCodec {
       bool compressed = true,
       bool includeCurrentImage = false,
       Map<String, int>? questionPositions,
-      ChatPins? pins}) {
+      ChatPins? pins,
+      void Function(String)? onSummary}) {
     final all = branch(session, tip: tip);
-    final summary = session['contextSummary'];
-    final boundary = compressed &&
-            summary is Map &&
-            summary['text'] is String &&
-            summary['text'].trim().isNotEmpty
+    final summary = compressed ? summaryForPath(session, all) : null;
+    final boundary = summary != null
         ? all.indexWhere(
             (m) => m['id'] == summary['throughId'] && m['role'] == 'assistant')
         : -1;
@@ -328,13 +360,18 @@ abstract final class ConversationCodec {
               (!includeCurrentImage || !identical(m, all.last))))
         text = '${text.trim()}\n[Image omitted]'.trim();
       // A synced native image may not include a text part.
-      if (text.trim().isEmpty && includeCurrentImage &&
-          m['images'] != null && identical(m, all.last)) {
+      if (text.trim().isEmpty &&
+          includeCurrentImage &&
+          m['images'] != null &&
+          identical(m, all.last)) {
         text = '已附图片';
       }
       if (text.trim().isEmpty) continue;
-      if (result.isEmpty && boundary >= 0)
-        text = '上文摘要\n${summary['text']}\n\n当前问题\n$text';
+      if (result.isEmpty && boundary >= 0) {
+        final checkpoint = '上文摘要\n${summary!['text']}';
+        onSummary?.call(checkpoint);
+        text = '$checkpoint\n\n当前问题\n$text';
+      }
       if (m['role'] == 'user' && m['id'] is String) {
         questionPositions?[m['id']] = result.length;
       }
@@ -409,7 +446,8 @@ abstract final class ConversationCodec {
       if (human) {
         final origin = ReadingOrigin.read(savedOrigin, data['bookKey']);
         if (origin != null) meta['readingOrigin'] = origin;
-        final source = ChatSelection.read(savedSelection, text, data['bookKey']);
+        final source =
+            ChatSelection.read(savedSelection, text, data['bookKey']);
         if (source != null) {
           meta['selection'] = source;
           meta['quotedSelection'] = true;
@@ -419,7 +457,8 @@ abstract final class ConversationCodec {
         if (parent is int && parent >= 0 && parent < displayed.length) {
           final question = displayed[parent];
           if (question['role'] == 'user') {
-            if (meta['quotedSelection'] == true && question['selection'] != null) {
+            if (meta['quotedSelection'] == true &&
+                question['selection'] != null) {
               meta['selection'] = question['selection'];
             } else if (parent < extra.length &&
                 extra[parent] is Map &&
@@ -501,6 +540,21 @@ abstract final class ConversationCodec {
         'content': text ?? '请使用原生客户端查看此消息',
       });
     }
+    final records = _summaries(data);
+    final summaries = <Document>[
+      if (records.isNotEmpty)
+        for (final row in displayed)
+          if (_validFrontier(row) && records[row['id']] != null)
+            records[row['id']]!,
+    ];
+    Document? current;
+    if (summaries.isNotEmpty && !readOnly) {
+      final path = branch({
+        'messages': displayed,
+        if (leaves.contains(data['activeTip'])) 'activeTip': data['activeTip'],
+      });
+      current = summaryForPath({'contextSummaries': summaries}, path);
+    }
     return {
       for (final k in [
         'id',
@@ -510,9 +564,11 @@ abstract final class ConversationCodec {
         'scope',
         'pinned',
         'archived',
-        'contextSummary'
       ])
         if (data[k] != null) k: data[k],
+      if (current != null) 'contextSummary': current,
+      if (summaries.length > (current == null ? 0 : 1))
+        'contextSummaries': summaries,
       if (messages.isNotEmpty) ...{
         if (data['serviceId'] is String) 'serviceId': data['serviceId'],
         if (data['model'] is String) 'model': data['model'],
@@ -609,6 +665,7 @@ abstract final class ConversationCodec {
         'roleId',
         'scope',
         'contextSummary',
+        '_contextSummaries',
         'model',
         'modelChoice',
         'serviceId'
@@ -841,8 +898,7 @@ abstract final class ConversationCodec {
         'roleId',
         'customTitle',
         'pinned',
-        'archived',
-        'contextSummary'
+        'archived'
       ])
         if (next.containsKey(k)) k: next[k],
       // Computed preview references carry a revision and expire on append.
@@ -871,8 +927,13 @@ abstract final class ConversationCodec {
         continue;
       }
       for (final key in [
-        'proposals', 'visualization', 'toolSteps', 'quotedSelection',
-        '_selection', 'memoryCount', '_route'
+        'proposals',
+        'visualization',
+        'toolSteps',
+        'quotedSelection',
+        '_selection',
+        'memoryCount',
+        '_route'
       ]) {
         if (oldMeta[i][key] != null) meta[i][key] = oldMeta[i][key];
       }
@@ -891,7 +952,8 @@ abstract final class ConversationCodec {
       };
     }
     if (added &&
-        (next['_selection'] is Document || next['_readingOrigin'] is Document)) {
+        (next['_selection'] is Document ||
+            next['_readingOrigin'] is Document)) {
       // Atomic Web submissions pin this when the question commits, even if
       // the model subsequently fails. Older clients commit in two requests.
       final question = combined.last['role'] == 'user'
@@ -920,7 +982,8 @@ abstract final class ConversationCodec {
       }
       if (next['_toolSteps'] is List) {
         final steps = messageToolReceipts(
-            const {'type': 'ai'}, next['_toolSteps'], allowLegacy: false);
+            const {'type': 'ai'}, next['_toolSteps'],
+            allowLegacy: false);
         if (steps.isNotEmpty) meta.last['toolSteps'] = steps;
       }
       if (next['_proposals'] is List)
@@ -933,13 +996,65 @@ abstract final class ConversationCodec {
       if (m['role'] == 'user' && m['timestampMs'] is int)
         sentAt['$i'] ??= m['timestampMs'];
     }
+    // Only previous server checkpoints and this one requested checkpoint
+    // are eligible. Ignore any browser-supplied archive, including on PUT.
+    final previousSummaries = _summaries(base);
+    final submitted = _summaries({'contextSummary': next['contextSummary']});
+    final clear =
+        next.containsKey('contextSummary') && next['contextSummary'] == null;
+    final checkpoints = <String, Document>{...previousSummaries, ...submitted};
+    Document? currentSummary;
+    if (checkpoints.isNotEmpty) {
+      final valid = <String>{
+        for (final row in combined.whereType<Map>())
+          if (_validFrontier(row)) row['id'] as String,
+      };
+      checkpoints.removeWhere((id, _) => !valid.contains(id));
+      // Reconstruct from the server-validated edge list, never supplied
+      // parent fields. A clear applies only to checkpoints on this path.
+      final path = activePath(
+          combined.length,
+          {
+            for (final edge in parents.entries)
+              int.parse(edge.key): edge.value as int
+          },
+          tip: activeTip);
+      // A deliberate rebuild can end earlier than the previous checkpoint.
+      // Keep neither a superseded later result on this same path nor a
+      // browser's stale archive in preference to the freshly chosen one.
+      final requested = submitted.keys.firstOrNull;
+      if (!added &&
+          requested != null &&
+          checkpoints.containsKey(requested) &&
+          requested != previous?['contextSummary']?['throughId']) {
+        final through = path.indexWhere((i) => combined[i]['id'] == requested);
+        if (through >= 0) {
+          for (final i in path.skip(through + 1)) {
+            checkpoints.remove(combined[i]['id']);
+          }
+        }
+      }
+      for (final index in path.reversed) {
+        final id = combined[index]['id'];
+        if (clear) {
+          checkpoints.remove(id);
+        } else {
+          currentSummary ??= checkpoints[id];
+        }
+      }
+    }
     final interruption =
         combined.isNotEmpty && combined.last['role'] == 'assistant'
             ? combined.last['interruption']
             : null;
     return {
       for (final entry in base.entries)
-        if (entry.key != 'interruption' &&
+        if (!const {
+              'interruption',
+              'contextSummary',
+              'contextSummaries',
+              '_contextSummaries'
+            }.contains(entry.key) &&
             !(entry.key == 'modelChoice' &&
                 added &&
                 (combined.last['role'] == 'assistant' ||
@@ -969,8 +1084,9 @@ abstract final class ConversationCodec {
       if (next['_service'] != null) 'serviceId': next['_service'],
       if (next['customTitle'] == null && next.containsKey('customTitle'))
         'customTitle': null,
-      if (next['contextSummary'] == null && next.containsKey('contextSummary'))
-        'contextSummary': null,
+      if (currentSummary != null) 'contextSummary': currentSummary,
+      if (checkpoints.length > (currentSummary == null ? 0 : 1))
+        '_contextSummaries': checkpoints.values.toList(),
       'messages': [
         ..._messages(base),
         ..._messages(normalized).skip(before.length)
@@ -1181,6 +1297,7 @@ abstract final class ConversationCodec {
     // A summary is usable only on paths that contain its original answer.
     // Every match above also verified the complete parent chain.
     final summary = old['contextSummary'];
+    final summaryArchive = _summaries(old);
     final boundarySurvived = summary is Map &&
         summary['throughId'] is String &&
         aligned.entries.any((e) =>
@@ -1205,6 +1322,14 @@ abstract final class ConversationCodec {
         'roleId': old['roleId'],
       if ((prefix || boundarySurvived) && old['contextSummary'] != null)
         'contextSummary': old['contextSummary'],
+      if (old['_contextSummaries'] is List)
+        '_contextSummaries': [
+          for (final entry in aligned.entries)
+            if (entry.value is Map &&
+                after[entry.key]['type'] == 'ai' &&
+                summaryArchive[entry.value['id']] != null)
+              summaryArchive[entry.value['id']],
+        ],
       if (extra.isNotEmpty)
         '_webMeta':
             prefix ? extra : [for (var j = 0; j < to.length; j++) aligned[j]],
@@ -1215,6 +1340,8 @@ abstract final class ConversationCodec {
           '_webMeta',
           '_memoryAnchors',
           'contextSummary',
+          'contextSummaries',
+          '_contextSummaries',
           'skillId',
           'modelChoice'
         }.contains(entry.key))

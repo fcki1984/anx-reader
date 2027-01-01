@@ -40,6 +40,9 @@ void main() {
   late Completer<void> started, release;
   late List<Map> requests;
   late int inputTokens;
+  late String summaryText;
+  int? cacheRead;
+  bool calculate = false;
   late bool hold, failSummary;
   Future<Map<String, String>> visit() async {
     final session = await app.auth
@@ -77,10 +80,14 @@ void main() {
   Future<Map> receipt(String submission) async =>
       (await json('GET', 'ai/turns?submissionId=$submission'))['turns'].single;
   Future<Map> state() async => (await json('GET', 'web/state'))['entries'];
-  Future<Map> report() async {
+  Future<Map> report({String? messageId}) async {
     for (var i = 0; i < 200; i++) {
       final value = (await state())[reportKey];
-      if (value != null) return jsonDecode(value);
+      if (value != null) {
+        final result = jsonDecode(value);
+        if (messageId == null || result['messageId'] == messageId)
+          return result;
+      }
       await Future<void>.delayed(const Duration(milliseconds: 15));
     }
     fail('Background maintenance did not publish a result for $sid');
@@ -184,6 +191,9 @@ void main() {
     started = Completer<void>();
     release = Completer<void>();
     inputTokens = 250;
+    summaryText = summary;
+    cacheRead = null;
+    calculate = false;
     hold = failSummary = false;
     model.listen((req) async {
       final body = jsonDecode(await utf8.decoder.bind(req).join()) as Map;
@@ -194,7 +204,29 @@ void main() {
         if (hold) await release.future;
       }
       req.response.headers.contentType = ContentType.json;
-      if (compress && failSummary) {
+      if (!compress && calculate) {
+        calculate = false;
+        req.response.write(jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'role': 'assistant',
+                'tool_calls': [
+                  {
+                    'id': 'private-call-42',
+                    'type': 'function',
+                    'function': {
+                      'name': 'calculator',
+                      'arguments': '{"expression":"6*7"}'
+                    }
+                  }
+                ]
+              },
+              'finish_reason': 'tool_calls'
+            }
+          ]
+        }));
+      } else if (compress && failSummary) {
         req.response.statusCode = 503;
         req.response.write('{"error":"private upstream text"}');
       } else {
@@ -203,12 +235,14 @@ void main() {
             {
               'message': {
                 'role': 'assistant',
-                'content': compress ? summary : answer
+                'content': compress ? summaryText : answer
               }
             }
           ],
           'usage': {
             'prompt_tokens': compress ? 120 : inputTokens,
+            if (!compress && cacheRead != null)
+              'prompt_tokens_details': {'cached_tokens': cacheRead},
             'completion_tokens': 11
           },
         }));
@@ -452,7 +486,14 @@ void main() {
       if (mode != 'cold-disabled') inputTokens = 15300;
       await ask(submission(old, managed: mode != 'legacy'));
       expect((await session())['contextSummary'], isNull);
-      expect((await state())[reportKey], isNull);
+      if (mode == 'cold-disabled') {
+        final status = await report();
+        expect(status['decisions'].first['reason'], 'below');
+        expect(status['decisions'].first.containsKey('cacheReadTokens'), false);
+      } else {
+        expect((await state())[reportKey], isNull);
+        expect((await receipt('maintenance-submit-01'))['compaction'], isNull);
+      }
       expect(models(), ['reader']);
       expect(jsonEncode(requests.single), contains(marker));
     });
@@ -503,6 +544,85 @@ void main() {
     expect(models(), ['reader', 'compact']);
   });
 
+  for (final batches in [1, 2]) {
+    test(
+        'after-turn usage survives the next report without retaining temporary data ($batches batches)',
+        () async {
+      if (batches == 2) await put(policyKey, {...policy, 'batch': 1});
+      hold = true;
+      inputTokens = 15300;
+      const firstId = 'maintenance-submit-01';
+      final done = await ask(submission(await seed()));
+      await started.future.timeout(timeout);
+      final initial = await receipt(firstId);
+      expect(initial['compaction'], isNull);
+      expect(initial['unread'], isTrue);
+      await json('POST', 'ai/turns/read', {
+        'submissionId': firstId,
+        'seq': initial['seq'],
+      });
+      final refresh = app.eventBus
+          .subscribe(currentSeq: app.db.latestSeq)
+          .map(utf8.decode)
+          .firstWhere((frame) => frame.startsWith('event: ai-turns'))
+          .timeout(timeout);
+      release.complete();
+      final ready = await report(messageId: done['messageId']);
+      expect(await refresh, 'event: ai-turns\ndata: read\n\n');
+      expect(ready['checkpoint']['text'], summary);
+      final after = ready['decisions'].last;
+      expect(after['stage'], 'after');
+      expect(after['action'], 'prepared');
+      expect(after['usage']['inputTokens'], batches * 120);
+      expect(after['usage']['outputTokens'], batches * 11);
+      expect(after['usage']['requestCount'], batches);
+      expect(after['usage']['requests'], hasLength(batches));
+      for (var index = 0; index < batches; index++) {
+        final item = after['usage']['requests'][index];
+        expect(item['request'], index + 1);
+        expect(item['inputTokens'], 120);
+        expect(item['outputTokens'], 11);
+      }
+      final fresh = await receipt(firstId);
+      expect(fresh['compaction'], {
+        'decisions': [after]
+      });
+      expect(fresh['revision'], done['revision']);
+      expect(fresh['unread'], isFalse);
+      expect(fresh['seq'], initial['seq']);
+      expect(fresh['updatedAtMs'], initial['updatedAtMs']);
+      final data = jsonEncode(fresh['compaction']);
+      for (final text in [
+        summary,
+        marker,
+        currentQuestion,
+        'checkpoint',
+        'recalled',
+        'handoff',
+        'policyStamp',
+        'sessionStamp'
+      ]) {
+        expect(data, isNot(contains(text)));
+      }
+
+      headers = await visit();
+      inputTokens = 120;
+      const secondId = 'maintenance-submit-02';
+      final next = await ask(submission(await session(), id: secondId));
+      final updated = await report(messageId: next['messageId']);
+      expect(updated['messageId'], isNot(done['messageId']));
+      final turns =
+          (await json('GET', 'ai/turns?sessionId=$sid'))['turns'] as List;
+      expect(turns.first['submissionId'], secondId);
+      expect(turns.first['compaction']['decisions'].single,
+          updated['decisions'].last);
+      expect(turns.last['submissionId'], firstId);
+      expect(turns.last['compaction'], fresh['compaction']);
+      expect((await receipt(firstId))['compaction'], fresh['compaction']);
+      expect((await receipt(firstId))['unread'], isFalse);
+    });
+  }
+
   test('a fresh checkpoint does not turn removed text into fixed overhead',
       () async {
     final old = await seed(length: 12000);
@@ -532,11 +652,11 @@ void main() {
       final old = await seed();
       await put(policyKey, {...policy, 'enabled': paused, 'recall': true});
       if (paused) await put(statusKey, 'paused.keep-recall');
-      final payload = submission(old, question: 'Tell me about ORIGINAL');
-      payload['sessionWrite']['contextSummary'] = {
-        'throughId': 'old-answer',
-        'text': summary,
-      };
+      final saved = (await json('PUT', 'ai/sessions/$sid', {
+        ...old,
+        'contextSummary': {'throughId': 'old-answer', 'text': summary}
+      }))['session'];
+      final payload = submission(saved, question: 'Tell me about ORIGINAL');
       payload['recall'] = {'material': 60000, 'release': 37.5};
       inputTokens = 15300;
       final done = await ask(payload);
@@ -575,6 +695,373 @@ void main() {
         saved['messages'].first['content'], old['messages'].first['content']);
     expect(saved['messages'].length, old['messages'].length + 2);
   });
+
+  test(
+      'a recent tool receipt travels to chat for two turns without entering a checkpoint or making a paid handoff request',
+      () async {
+    await put(policyKey, {...policy, 'handoffTurns': 2});
+    await put('tool-defaults-v1', {'calculator': true});
+    final initial = submission(await seed(), question: 'Please calculate');
+    initial['grants'] = ['calculator'];
+    calculate = true;
+    final original = await ask(initial);
+    expect(models(), ['reader', 'reader']);
+    expect(jsonEncode(requests.last), contains('6*7'));
+    final saved = await session();
+    expect(saved['messages'].last['toolSteps'].single['result'], 42);
+    headers = await visit();
+    for (var age = 1; age <= 3; age++) {
+      final previous = await session();
+      inputTokens = age == 2 ? 15200 : 250;
+      final done = await ask(submission(previous,
+          id: 'handoff-submit-0$age', question: 'Continue $age'));
+      final stored = await session();
+      final message = stored['messages'].last;
+      final model =
+          jsonEncode(requests.lastWhere((req) => req['model'] == 'reader'));
+      final handoff = message['usage']['compaction']['handoff'];
+      if (age <= 2) {
+        expect(handoff, {
+          'throughId': original['messageId'],
+          'remaining': 2 - age,
+          'used': true
+        });
+        expect(model, contains('近期工具交接'));
+        expect(model, contains('6*7'));
+        expect(model, isNot(contains('private-call-42')));
+      } else {
+        expect(handoff, isNull);
+        expect(model, isNot(contains('近期工具交接')));
+        expect(model, isNot(contains('6*7')));
+      }
+      expect(jsonEncode(stored), isNot(contains('近期工具交接')));
+      if (age == 2) {
+        for (var i = 0; i < 200; i++) {
+          final latest = await report();
+          if (latest['messageId'] == done['messageId']) {
+            expect(latest['decisions'].last['usage']['inputTokens'], 120);
+            expect(latest['handoff'], handoff);
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(models().where((name) => name == 'compact'), hasLength(1));
+        final batch =
+            jsonEncode(requests.lastWhere((req) => req['model'] == 'compact'));
+        expect(batch, isNot(contains('6*7')));
+        expect(batch, isNot(contains('近期工具交接')));
+      }
+    }
+    expect(models().where((name) => name == 'reader'), hasLength(5));
+  });
+
+  for (final overWindow in [false, true]) {
+    test(
+        'a rapid continuation cancels an older outlet and ${overWindow ? "reclaims its slot before overflow" : "does not wait on a warm prefix"}',
+        () async {
+      hold = true;
+      inputTokens = 15300;
+      cacheRead = 12000;
+      final initial = await ask(submission(await seed()));
+      await started.future.timeout(timeout);
+      final previous = await session();
+      expect(previous['messages'].last['id'], initial['messageId']);
+      expect(models(), ['reader', 'compact']);
+      expect(release.isCompleted, false);
+      headers = await visit();
+      // The first HTTP stub remains parked. Any new summary can complete.
+      hold = false;
+      inputTokens = 120;
+      cacheRead = null;
+      final payload = submission(previous,
+          id: 'rapid-second-question',
+          question: overWindow ? 'next ${"章" * 1400}' : 'next');
+      final next = await ask(payload);
+      expect(release.isCompleted, false,
+          reason: 'stale request must not block chat');
+      final latest = await session();
+      final decision =
+          latest['messages'].last['usage']['compaction']['decisions'].first;
+      if (overWindow) {
+        expect(decision['reason'], 'window');
+        expect(models(), ['reader', 'compact', 'compact', 'reader']);
+        expect(jsonEncode(requests.last), contains(summary));
+        expect(latest['contextSummary'], isNotNull);
+      } else {
+        expect(decision['reason'], 'warm');
+        expect(models(), ['reader', 'compact', 'reader']);
+        expect(jsonEncode(requests.last), contains(marker));
+        expect(latest['contextSummary'], isNull);
+      }
+      release.complete();
+      final status = await report();
+      expect(status['messageId'], next['messageId']);
+      expect(status['revision'], next['revision']);
+      expect(status['checkpoint'], isNull);
+      expect((await receipt('maintenance-submit-01'))['compaction'], isNull);
+      final current = await receipt('rapid-second-question');
+      expect(
+          current['compaction']['decisions'].single, status['decisions'].last);
+      expect((await session())['messages'], latest['messages']);
+    });
+  }
+
+  test(
+      'equal-length siblings cannot exchange a prepared checkpoint even when a stale browser echoes it',
+      () async {
+    final old = await seed();
+    final branch = (await json('PUT', 'ai/sessions/$sid', {
+      ...old,
+      'editMessageId': 'recent-question',
+      'continueFrom': 3,
+      'messages': [
+        ...old['messages'],
+        {'id': 'branch-q', 'role': 'user', 'content': 'A recent question'},
+      ]
+    }))['session'];
+    final branched = (await json('PUT', 'ai/sessions/$sid', {
+      ...branch,
+      'continueFrom': 4,
+      'messages': [
+        ...branch['messages'],
+        {'id': 'branch-a', 'role': 'assistant', 'content': 'A recent answer'}
+      ]
+    }))['session'];
+    expect(branched['leaves'], [3, 5]);
+    final first = submission(branched);
+    first['sessionWrite']['continueFrom'] = 5;
+    inputTokens = 15300;
+    await ask(first);
+    final ready = await report();
+    final checkpoint = ready['checkpoint'];
+    expect(checkpoint, isNotNull);
+    final before = await session();
+    final second = submission(before, id: 'other-branch-continued');
+    second['sessionWrite']['continueFrom'] = 3;
+    second['sessionWrite']['contextSummary'] = checkpoint;
+    inputTokens = 120;
+    await ask(second);
+    final next = await session();
+    expect(next['messages'][8]['parent'], 3);
+    expect(jsonEncode(requests.last), contains(marker));
+    expect(jsonEncode(requests.last), isNot(contains(summary)));
+    expect(next['contextSummary'], isNull);
+    expect(next['contextSummaries'], isNull,
+        reason: 'stale result must never become an archived checkpoint');
+  });
+
+  for (final option in ['pause-ui', 'clear-ui', 'pause-recall']) {
+    test('a stale browser cannot reinstate a discarded checkpoint ($option)',
+        () async {
+      inputTokens = 15300;
+      await ask(submission(await seed()));
+      final ready = await report();
+      expect(ready['checkpoint'], isNotNull);
+      final previous = await session();
+      final payload =
+          submission(previous, id: 'ui-race-$option', question: 'Continue');
+      payload['sessionWrite']['contextSummary'] = ready['checkpoint'];
+      final original = headers;
+      headers = await visit();
+      final entries = await state();
+      final stamp = option == 'clear-ui'
+          ? 'active.clear.other-tab'
+          : 'paused.toggle.other-tab';
+      final replacement = Map.from(ready)
+        ..remove('checkpoint')
+        ..remove('failed')
+        ..['sessionStamp'] = stamp;
+      // The Web client changes the stamp and removes either the whole
+      // report or its pending checkpoint in a single transaction.
+      await json('PATCH', 'web/state', {
+        'updates': [
+          {'key': statusKey, 'previous': entries[statusKey], 'value': stamp},
+          {
+            'key': reportKey,
+            'previous': entries[reportKey],
+            'value': option == 'pause-recall' ? jsonEncode(replacement) : null
+          }
+        ]
+      });
+      expect((await state())[statusKey], stamp);
+      if (option != 'pause-recall') expect((await state())[reportKey], isNull);
+      headers = original;
+      inputTokens = 120;
+      summaryText = 'FRESH-CHECKPOINT';
+      await ask(payload);
+      final record = await session();
+      final chat =
+          jsonEncode(requests.lastWhere((req) => req['model'] == 'reader'));
+      if (option == 'clear-ui') {
+        // Clearing discards the old checkpoint without disabling the
+        // threshold. The next preflight must rebuild from the originals.
+        expect(models(), ['reader', 'compact', 'compact', 'reader']);
+        expect(jsonEncode(requests[2]), contains(marker));
+        expect(jsonEncode(requests[2]), isNot(contains(summary)));
+        expect(record['contextSummary']['text'], summaryText);
+        expect(chat, contains(summaryText));
+      } else {
+        expect(models(), ['reader', 'compact', 'reader']);
+        expect(record['contextSummary'], isNull);
+        expect(record['contextSummaries'], isNull);
+        expect(chat, contains(marker));
+      }
+      expect(jsonEncode(record), isNot(contains(summary)));
+      expect(chat, isNot(contains(summary)));
+    });
+  }
+
+  for (final echo in ['stale', 'null', 'forged-archive']) {
+    test(
+        'managed appends keep the verified manual checkpoint despite a browser $echo',
+        () async {
+      final original = await seed();
+      const checkpoint = {
+        'throughId': 'old-answer',
+        'text': 'REBUILT-SERVER-SUMMARY'
+      };
+      final saved = (await json('PUT', 'ai/sessions/$sid', {
+        ...original,
+        'contextSummary': checkpoint,
+      }))['session'];
+      await put(statusKey, 'paused.keep-committed');
+      final payload = submission(saved);
+      const unverified = {
+        'throughId': 'recent-answer',
+        'text': 'BROWSER-SUMMARY'
+      };
+      if (echo == 'forged-archive') {
+        payload['sessionWrite']['contextSummaries'] = [unverified];
+      } else {
+        payload['sessionWrite']['contextSummary'] =
+            echo == 'null' ? null : unverified;
+      }
+      await ask(payload);
+      final latest = await session();
+      expect(latest['contextSummary'], checkpoint);
+      expect(jsonEncode(latest), isNot(contains('BROWSER-SUMMARY')));
+      final chat = jsonEncode(requests.single);
+      expect(chat, contains('REBUILT-SERVER-SUMMARY'));
+      expect(chat, contains('A recent answer'));
+      expect(chat, isNot(contains('BROWSER-SUMMARY')));
+      expect(chat, isNot(contains(marker)));
+      final cleared = (await json('PUT', 'ai/sessions/$sid', {
+        ...latest,
+        'contextSummary': null,
+      }))['session'];
+      expect(cleared['contextSummary'], isNull);
+      expect(cleared['messages'], latest['messages']);
+    });
+  }
+
+  for (final option in ['adopt', 'clear', 'pause', 'changed-policy']) {
+    test(
+        'a background checkpoint is validated before a second browser appends ($option)',
+        () async {
+      inputTokens = 15300;
+      await ask(submission(await seed()));
+      final ready = await report();
+      expect(ready['checkpoint'], isNotNull);
+      final previous = await session();
+      headers = await visit();
+      final payload = submission(previous,
+          id: 'other-device-$option', question: 'Continue');
+      switch (option) {
+        case 'clear':
+          payload['sessionWrite']['contextSummary'] = null;
+          await put(statusKey, 'active.clear.other-tab');
+          await put(policyKey, {...policy, 'enabled': false});
+        case 'pause':
+          payload['sessionWrite']['contextSummary'] = ready['checkpoint'];
+          await put(statusKey, 'paused.toggle.other-tab');
+        case 'changed-policy':
+          payload['sessionWrite']['contextSummary'] = ready['checkpoint'];
+          await put(
+              policyKey, {...policy, 'stamp': 'new-policy', 'trigger': 100});
+      }
+      inputTokens = 120;
+      await ask(payload);
+      final record = await session();
+      final chat =
+          jsonEncode(requests.lastWhere((req) => req['model'] == 'reader'));
+      if (option == 'adopt') {
+        expect(record['contextSummary'], ready['checkpoint']);
+        expect(chat, contains(summary));
+        expect(chat, isNot(contains(marker)));
+        expect(models(), ['reader', 'compact', 'reader']);
+      } else {
+        expect(record['contextSummary'], isNull);
+        expect(chat, contains(marker));
+        expect(chat, isNot(contains(summary)));
+      }
+    });
+  }
+
+  for (final option in ['hit', 'unknown', 'miss', 'at-limit', 'role-change']) {
+    test(
+        'an actual previous cache hit defers work only below the hard window ($option)',
+        () async {
+      inputTokens = 12000;
+      cacheRead = option == 'unknown'
+          ? null
+          : option == 'miss'
+              ? 0
+              : 9500;
+      await ask(submission(await seed()));
+      final previous = await session();
+      final first = await report();
+      expect(first['checkpoint'], isNull);
+      expect(models(), ['reader']);
+      final usage = previous['messages'].last['usage'];
+      expect(usage['compaction']['cacheScope'], isA<String>());
+      expect(usage['firstCacheReadTokens'], cacheRead);
+      final payload = submission(previous,
+          id: 'cache-sample-$option',
+          question: 'Follow up ${'章' * (option == 'at-limit' ? 4600 : 2600)}');
+      if (option == 'role-change') payload['rolePrompt'] = 'another role';
+      inputTokens = 14900;
+      cacheRead = null;
+      final done = await ask(payload);
+      final saved = await session();
+      final decision =
+          saved['messages'].last['usage']['compaction']['decisions'].first;
+      expect(decision['stage'], 'before');
+      expect(
+          decision['cacheReadTokens'],
+          option == 'unknown' || option == 'role-change'
+              ? null
+              : option == 'miss'
+                  ? 0
+                  : 9500);
+      if (option == 'hit') {
+        expect(decision['reason'], 'warm', reason: decision.toString());
+        expect(decision['action'], 'deferred');
+        expect(models().take(2), ['reader', 'reader']);
+        expect(jsonEncode(requests[1]), contains(marker));
+        expect(saved['contextSummary'], isNull);
+      } else {
+        expect(decision['reason'], option == 'at-limit' ? 'window' : 'trigger',
+            reason: decision.toString());
+        expect(models().take(3), ['reader', 'compact', 'reader']);
+        expect(jsonEncode(requests[2]), contains(summary));
+        expect(saved['contextSummary'], isNotNull);
+      }
+      Map details = first;
+      for (var i = 0;
+          i < 200 && details['messageId'] != done['messageId'];
+          i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        details = await report();
+      }
+      expect(details['messageId'], done['messageId']);
+      expect(details['decisions'].first, decision);
+      if (option == 'hit') {
+        expect(details['decisions'].last['stage'], 'after');
+        expect(details['checkpoint'], isNotNull);
+        expect(models(), ['reader', 'reader', 'compact']);
+      }
+    });
+  }
 
   test(
       'pausing cold preparation cancels only compression, keeping the chat usable',
@@ -638,6 +1125,12 @@ void main() {
     expect(jsonEncode(result), isNot(contains(marker)));
     final row = await receipt('maintenance-submit-01');
     expect(row['status'], 'done');
+    final decision = row['compaction']['decisions'].single;
+    expect(decision['stage'], 'after');
+    expect(decision['action'], 'failed');
+    expect(decision, result['decisions'].last);
+    expect(jsonEncode(row['compaction']),
+        isNot(contains('private upstream text')));
     expect(row['session']['messages'].last['content'], answer);
     expect(row['session']['contextSummary'], isNull);
     expect(models(), ['reader', 'compact']);
@@ -724,6 +1217,7 @@ void main() {
       await waitForIdle();
       expect(await session(), before);
       expect((await state())[reportKey], previousReport);
+      expect((await receipt('maintenance-submit-01'))['compaction'], isNull);
       expect(
           before['messages'].any(
               (m) => m['id'] == done['messageId'] && m['content'] == answer),

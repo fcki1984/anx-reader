@@ -12,6 +12,7 @@ import type {
   AiCitation,
   ChatSelection,
   AiAccepted,
+  AiChatMessage,
   AiTurn,
   TurnAssistanceRequest,
   AiTestDraft,
@@ -250,6 +251,7 @@ function validateSession(value: Pick<AuthMe, 'libraryId' | 'generation' | 'devic
 function sessionWriteBody(session: Partial<AiSession>) {
   return {
     ...session,
+    contextSummaries: undefined,
     messages: session.messages?.map(
       ({ toolSteps: _steps, selection: _selection, legacySelectionText: _legacy, readingOrigin: _origin, ...message }) => message,
     ),
@@ -855,6 +857,7 @@ export const api = {
       onCitations?: (citations: AiCitation[]) => void;
       onDelta?: (chunk: string) => void;
       onDone?: (data: {
+        usage?: AiChatMessage['usage'];
         thoughtReply?: CloudNote;
         memoryCount?: number;
         revision?: number;
@@ -885,7 +888,7 @@ export const api = {
     const { memoryDefaultRoute, compressionDefault: _compressionDefault, verifyTools, ...request } = payload;
     if (request.sessionWrite) request.sessionWrite = sessionWriteBody(request.sessionWrite);
     const extract = payload.sessionId && (payload.revision || payload.sessionWrite) && !payload.thought &&
-      !payload.sendImage && !payload.pdfImagePage && !payload.retryMessageId && !payload.selectedText;
+      !payload.retryMessageId;
     const memory = memoryRequest(memoryDefaultRoute, payload.sessionId, !!extract);
     const customSkills = payload.useSkills ? Object.fromEntries(
       Object.entries(enabledSkills()).filter(([id]) => !payload.skillIds || payload.skillIds.includes(id)),
@@ -988,6 +991,8 @@ export const api = {
                   typeof parsed.messageId === 'string' ? parsed.messageId : undefined,
                   typeof parsed.revision === 'number' ? parsed.revision : undefined, payload);
               handlers.onDone?.({
+                usage: parsed.usage && typeof parsed.usage === 'object'
+                  ? parsed.usage as AiChatMessage['usage'] : undefined,
                 memoryCount: typeof parsed.memoryCount === 'number' ? parsed.memoryCount : undefined,
                 ...(payload.thought && parsed.thoughtReply && typeof parsed.thoughtReply === 'object'
                   ? { thoughtReply: parsed.thoughtReply as CloudNote }

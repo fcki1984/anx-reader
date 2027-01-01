@@ -131,6 +131,28 @@ class ModelInputTooLarge implements Exception {
   const ModelInputTooLarge();
 }
 
+/// Automatic output leaves the upstream default intact. A request still
+/// needs at least one free token. The configured compression margin is
+/// independent of this hard context check.
+int modelOutputReserve(Json provider) {
+  final limit = provider['contextLimit'] as int? ?? 256000;
+  final output = provider['maxTokens'] as int? ?? 1;
+  if (output <= 0 || output >= limit) throw const ModelInputTooLarge();
+  return output;
+}
+
+// Aliases used by relays are opaque. Do not infer sampling support from an
+// effort setting alone. Explicit provider rejections are handled on the wire.
+double? _sampling(Json provider) {
+  final protocol = provider['protocol'] as String? ?? 'openai';
+  final model = provider['model'] as String;
+  if ((protocol == 'openai' || protocol == 'responses') &&
+      usesCompletionTokens(model, false)) return null;
+  return modelTemperature(protocol == 'responses' ? 'openai' : protocol, model,
+      provider['temperature'] ?? 0.8,
+      reasoning: false);
+}
+
 /// Count the last usage snapshot once per upstream call. Never report a
 /// cache percentage when a provider omits either counter on any round.
 class ModelUsage {
@@ -138,44 +160,89 @@ class ModelUsage {
   var _requests = 0;
   Map<String, int> _first = const {};
   Map<String, int> _last = const {};
-  final _requestUsage = <Map<String, int>>[];
+  final _requestUsage = <Json>[];
+  Json? _options;
+  String? _protocol;
+  int? _input, _created, _cached;
+
+  // Only store supported, bounded numeric values and protocol flags. Never
+  // persist provider response bodies, endpoint names, credentials or keys.
+  void _sent(String protocol, Json? options) {
+    _protocol = protocol;
+    _options = options;
+  }
+
   void observe(Json obj) {
+    final snapshot = obj['response'] is Map ? obj['response'] as Map : obj;
+    if ((_options == null ? null : snapshot['temperature'])
+        case final num value) {
+      if (value.isFinite && value >= 0 && value <= 2) {
+        _options!['reportedTemperature'] = value;
+      }
+    }
     final u = obj['usage'] ??
-        (obj['response'] is Map ? obj['response']['usage'] : null) ??
+        snapshot['usage'] ??
         (obj['message'] is Map ? obj['message']['usage'] : null) ??
         obj['usageMetadata'];
     if (u is! Map) return;
-    void read(String name, dynamic v) {
-      if (v is int && v >= 0) _current[name] = v;
-    }
-
+    int? count(dynamic value) =>
+        value is int && value >= 0 && value <= 9007199254740991 ? value : null;
+    final details = u['prompt_tokens_details'] ?? u['input_tokens_details'];
     final cached = u['cache_read_input_tokens'] ??
         u['cachedContentTokenCount'] ??
-        u['prompt_tokens_details']?['cached_tokens'] ??
-        u['input_tokens_details']?['cached_tokens'] ??
+        (details is Map ? details['cached_tokens'] : null) ??
         u['prompt_cache_hit_tokens'];
-    read('cacheReadTokens', cached);
+    if (cached != null) _cached = count(cached);
     final input =
         u['input_tokens'] ?? u['prompt_tokens'] ?? u['promptTokenCount'];
-    if (input is int)
-      read(
-          'inputTokens',
-          input +
-              (u['cache_creation_input_tokens'] ?? 0) +
-              (u['cache_read_input_tokens'] ?? 0));
-    read(
-        'outputTokens',
-        u['output_tokens'] ??
-            u['completion_tokens'] ??
-            u['candidatesTokenCount']);
+    if (input != null) _input = count(input);
+    if (u['cache_creation_input_tokens'] != null) {
+      _created = count(u['cache_creation_input_tokens']);
+    }
+    final output = u['output_tokens'] ??
+        u['completion_tokens'] ??
+        u['candidatesTokenCount'];
+    if (output != null) {
+      final tokens = count(output);
+      if (tokens != null) {
+        // Gemini reports internal thought tokens separately from candidates.
+        _current['outputTokens'] = tokens +
+            (u['candidatesTokenCount'] != null
+                ? count(u['thoughtsTokenCount']) ?? 0
+                : 0);
+      } else {
+        _current.remove('outputTokens');
+      }
+    }
   }
 
   void finish() {
-    final snapshot = Map<String, int>.of(_current);
+    // Only Anthropic's Messages API excludes cache reads and creations from
+    // input_tokens. Compatible gateways can return both counter families.
+    final split =
+        _protocol == 'anthropic' || (_protocol == null && _created != null);
+    final input = _input;
+    final cached = _cached;
+    final totalInput = input == null
+        ? null
+        : input + (split ? (_created ?? 0) + (cached ?? 0) : 0);
+    final snapshot = {
+      ..._current,
+      if (totalInput != null) 'inputTokens': totalInput,
+      if (cached != null && (totalInput == null || cached <= totalInput))
+        'cacheReadTokens': cached,
+    };
+    _input = _cached = _created = null;
     final request = ++_requests;
     if (request == 1) _first = snapshot;
     _last = snapshot;
-    _requestUsage.add({'request': request, ...snapshot});
+    _requestUsage.add({
+      'request': request,
+      ...snapshot,
+      if (_options != null) 'generation': _options
+    });
+    _options = null;
+    _protocol = null;
     if (request == 1) {
       _total.addAll(snapshot);
     } else {
@@ -194,11 +261,11 @@ class ModelUsage {
           'firstCacheReadTokens': _first['cacheReadTokens'],
         if (_last['inputTokens'] != null)
           'lastInputTokens': _last['inputTokens'],
+        if (_last['cacheReadTokens'] != null)
+          'lastCacheReadTokens': _last['cacheReadTokens'],
         if (_last['outputTokens'] != null)
           'lastOutputTokens': _last['outputTokens'],
-        'requests': [
-          for (final item in _requestUsage) Map<String, int>.of(item)
-        ],
+        'requests': [for (final item in _requestUsage) Json.of(item)],
       };
 }
 
@@ -259,14 +326,30 @@ String _outputKey(String protocol, String model, bool reasoning) =>
       _ => 'max_tokens',
     };
 
-bool _explicitPromptCacheKeyRejection(String responseBody) {
-  final body = responseBody.toLowerCase();
-  if (!body.contains('prompt_cache_key') && !body.contains('prompt cache key'))
-    return false;
-  return RegExp(
-    r'(unknown|unsupported|unrecognized|unexpected|invalid|not allowed|not permitted|forbidden|extra|additional|not support).{0,80}(prompt[_ ]cache[_ ]key)|(prompt[_ ]cache[_ ]key).{0,80}(unknown|unsupported|unrecognized|unexpected|invalid|not allowed|not permitted|forbidden|extra|additional|not support)',
-    caseSensitive: false,
-  ).hasMatch(body);
+// Retry only a named, explicitly unsupported field. A 400 may instead be
+// an ordinary authorization or context error. Never relay an upstream body.
+bool _unsupportedOption(String body, String field) {
+  var message = body;
+  try {
+    final decoded = jsonDecode(body);
+    final error = decoded is Map ? decoded['error'] ?? decoded : decoded;
+    if (error is Map) {
+      final param = error['param'];
+      if (param != null && param != field) return false;
+      message = [error['code'], error['message'], param]
+          .whereType<String>()
+          .join(' ');
+    }
+  } on FormatException {
+    // A few relays return a plain-text error.
+  }
+  final name = field.replaceAll('_', '[_ ]');
+  final unsupported =
+      r'(?:unknown|unsupported|unrecognized|unexpected|not allowed|not permitted|forbidden|extra|additional|not support|only (?:the )?default)';
+  final reason =
+      field == 'prompt_cache_key' ? '(?:$unsupported|invalid)' : unsupported;
+  return RegExp('$reason.{0,80}$name|$name.{0,80}$reason', caseSensitive: false)
+      .hasMatch(message);
 }
 
 /// Keep the SDK's conversation, tools and image payloads intact. Only the
@@ -312,13 +395,17 @@ void nativeGeneration(Json body, Json provider, String? mode) {
   // explicit SDK budget in that case, even if it is larger than a chat's.
   final selected =
       mode == 'provider' ? configured ?? requested : requested ?? configured;
-  options[outputKey] = modelReplyTokens(
-      provider['contextLimit'] as int? ?? 256000, selected,
-      automatic: 8192);
+  if (selected != null) {
+    options[outputKey] =
+        modelOutputReserve({...provider, 'maxTokens': selected});
+  } else if (protocol == 'anthropic') {
+    final available = (provider['contextLimit'] as int? ?? 256000) -
+        estimateChatTokens(jsonEncode(body));
+    if (available < 1) throw const ModelInputTooLarge();
+    options[outputKey] = available;
+  }
   options.remove('temperature');
-  final temperature = modelTemperature(
-      protocol, model, provider['temperature'] ?? 0.8,
-      reasoning: reasoning);
+  final temperature = _sampling(provider);
   if (temperature != null) options['temperature'] = temperature;
 }
 
@@ -341,8 +428,9 @@ Future<void> streamModel(
   void Function(List<Json>)? onToolSteps,
   void Function()? onProgressReset,
   void Function(String name, String? code, int durationMs)? onToolFinished,
-  int? Function()? toolCompactionThreshold,
-  void Function(int covered, int retained)? onToolCompaction,
+  ToolCompactionPolicy? Function()? toolCompactionPolicy,
+  ToolSummaryRequest? toolSummaryRequest,
+  String? retainedSummary,
   Map<String, int> pinnedReferences = const {},
   Map<int, String> memoryReferences = const {},
   Future<void> Function()? beforeFirstSend,
@@ -366,11 +454,11 @@ Future<void> streamModel(
       const ['low', 'medium', 'high'].contains(effort);
   String? key;
   final limit = provider['contextLimit'] as int? ?? 256000;
-  final max =
-      modelReplyTokens(limit, provider['maxTokens'] as int?, automatic: 2048);
-  final temperature = modelTemperature(
-      protocol, model, provider['temperature'] ?? 0.8,
-      reasoning: useEffort);
+  final max = modelOutputReserve(provider);
+  final configuredOutput = provider['maxTokens'] as int?;
+  var temperature = toolSummaryRequest == null
+      ? _sampling(provider)
+      : toolSummaryRequest._temperature;
 
   var cancelled = false;
   abort?.then((_) => cancelled = true, onError: (Object _) => cancelled = true);
@@ -506,7 +594,8 @@ Future<void> streamModel(
   // Do not mix reference data into saved history or count it as a removable
   // turn. A hard trim moves all affected blocks to the first retained user.
   List<dynamic> withMemories() {
-    if (memoryReferences.isEmpty) return history;
+    final restore = removed > 0 && retainedSummary != null;
+    if (!restore && memoryReferences.isEmpty) return history;
     final result = <dynamic>[];
     var start = 0;
     for (final entry in memoryReferences.entries) {
@@ -525,6 +614,19 @@ Future<void> streamModel(
       start = at;
     }
     result.addAll(history.skip(start));
+    if (restore) {
+      // The first user turn carried the checkpoint until hard trimming
+      // removed it. Keep the saved boundary exactly once, outside history.
+      result.insert(offset, {
+        'role': 'user',
+        if (gemini)
+          'parts': [
+            {'text': retainedSummary}
+          ]
+        else
+          'content': retainedSummary,
+      });
+    }
     return result;
   }
 
@@ -581,51 +683,71 @@ Future<void> streamModel(
     var sendPromptCacheKey = responses &&
         !promptCacheKeyRejected &&
         promptCacheKey?.isNotEmpty == true;
-    Map<String, dynamic> envelope() => {
-          if (gemini) ...{
-            'systemInstruction': {
-              'parts': [
-                {'text': systemPrompt}
-              ]
-            },
-            'contents': withMemories(),
-            'generationConfig': {
-              if (temperature != null) 'temperature': temperature,
-              'maxOutputTokens': max
-            },
-          } else ...{
-            'model': model,
-            'stream': stream,
-            if (stream && !responses && !claude && usage != null)
-              'stream_options': {'include_usage': true},
-            if (useEffort && responses) 'reasoning': {'effort': effort},
-            if (useEffort && !responses) 'reasoning_effort': effort,
-            if (temperature != null) 'temperature': temperature,
-            _outputKey(protocol, model, useEffort): max,
-            if (responses) 'instructions': systemPrompt,
-            if (sendPromptCacheKey) 'prompt_cache_key': promptCacheKey,
-            if (responses) 'store': false,
-            // As in the native client, stateless reasoning models need the
-            // encrypted item back with tool outputs. It stays in this turn.
-            if (responses && declarations.isNotEmpty)
-              'include': ['reasoning.encrypted_content'],
-            if (claude) 'system': systemPrompt,
-            (responses ? 'input' : 'messages'): withMemories(),
-          },
-          if (declarations.isNotEmpty)
-            'tools': [
-              if (gemini)
-                {'functionDeclarations': declarations}
-              else
-                for (final d in declarations)
-                  if (claude)
-                    d
-                  else if (responses)
-                    {'type': 'function', ...d, 'strict': false}
-                  else
-                    {'type': 'function', 'function': d},
+    // Messages requires a positive max_tokens on every request.
+    var output = configuredOutput ?? (claude ? max : null);
+    // An empty summary frame budgets the actual schema, model options and
+    // serialized prompt. The summary text is accounted for separately.
+    Json envelope({String? summaryPrompt, int? summaryOutput}) {
+      final planning = summaryPrompt != null;
+      final instruction = summaryPrompt ?? systemPrompt;
+      final availableTools = planning ? const <Json>[] : declarations;
+      final requestOutput = summaryOutput ?? output;
+      final frames = planning
+          ? [
+              if (!gemini && !claude && !responses && instruction.isNotEmpty)
+                {'role': 'system', 'content': instruction},
+              _summaryMessage('', gemini),
             ]
-        };
+          : withMemories();
+      final request = <String, dynamic>{
+        if (gemini) ...{
+          'systemInstruction': {
+            'parts': [
+              {'text': instruction}
+            ]
+          },
+          'contents': frames,
+          'generationConfig': {
+            if (temperature != null) 'temperature': temperature,
+            if (requestOutput != null) 'maxOutputTokens': requestOutput
+          },
+        } else ...{
+          'model': model,
+          'stream': stream,
+          if (stream && !responses && !claude && (usage != null || planning))
+            'stream_options': {'include_usage': true},
+          if (useEffort && responses) 'reasoning': {'effort': effort},
+          if (useEffort && !responses) 'reasoning_effort': effort,
+          if (temperature != null) 'temperature': temperature,
+          if (requestOutput != null)
+            _outputKey(protocol, model, useEffort): requestOutput,
+          if (responses) 'instructions': instruction,
+          if (sendPromptCacheKey) 'prompt_cache_key': promptCacheKey,
+          if (responses) 'store': false,
+          // As in the native client, stateless reasoning models need the
+          // encrypted item back with tool outputs. It stays in this turn.
+          if (responses && availableTools.isNotEmpty)
+            'include': ['reasoning.encrypted_content'],
+          if (claude) 'system': instruction,
+          (responses ? 'input' : 'messages'): frames,
+        },
+        if (availableTools.isNotEmpty)
+          'tools': [
+            if (gemini)
+              {'functionDeclarations': availableTools}
+            else
+              for (final d in availableTools)
+                if (claude)
+                  d
+                else if (responses)
+                  {'type': 'function', ...d, 'strict': false}
+                else
+                  {'type': 'function', 'function': d},
+          ]
+      };
+      return toolSummaryRequest?._prefix?._apply(request) ?? request;
+    }
+
     // The provider tokenizes the pixels, not the base64 transport. Reserve
     // room per image without repeatedly serializing their bytes for estimates.
     final budget = limit - max - 1536 * images.length;
@@ -650,24 +772,95 @@ Future<void> streamModel(
     }
 
     var estimated = estimate();
-    if (handoff.steps.length - handoff.covered >= 2 &&
-        toolCompactionThreshold != null) {
+    ToolCompactionPolicy? readPolicy() {
       checkAccess();
-      int? threshold;
       try {
-        threshold = toolCompactionThreshold();
+        return toolCompactionPolicy?.call();
       } on FormatException {
-        // An invalid optional policy grants no compaction. The hard limit
-        // and the live access checks below still apply to this request.
+        return null;
       }
-      if (threshold != null &&
-          threshold > 0 &&
-          estimated + (limit - budget) >= threshold &&
-          handoff.compact(
-              history, currentTurn, gemini, estimate, budget, estimated)) {
+    }
+
+    final policy = handoff.steps.isEmpty ? null : readPolicy();
+    if (policy != null && policy.threshold > 0) {
+      final input = usage?._last['inputTokens'];
+      // Prefer this request's actual usage plus the new protocol frames.
+      // Hard-window checks always inspect the entire outgoing envelope.
+      final measured = input != null &&
+              input > 0 &&
+              input <= limit &&
+              !summarizing
+          ? input +
+              max +
+              estimateChatTokens(jsonEncode(
+                  history.sublist(history.length - handoff.steps.last.entries)))
+          : estimated + (limit - budget);
+      if (estimated > budget || measured >= policy.threshold) {
+        bool current() => readPolicy() != null;
+        // Only the most recent completed main call can prove a cache hit.
+        // Never infer it from a prior turn, aggregate usage or an idle timer.
+        final cached = usage?._last['cacheReadTokens'];
+        final warm = images.isEmpty &&
+            declarations.isNotEmpty &&
+            input is int &&
+            input <= limit &&
+            cached is int &&
+            cached > 0 &&
+            cached <= input;
+        final summaryProvider = <String, dynamic>{
+          ...provider,
+          if (policy.output != null) 'maxTokens': policy.output,
+        };
+        await handoff.compact(
+            history: history,
+            question: currentTurn,
+            gemini: gemini,
+            estimate: estimate,
+            before: estimated,
+            budget: budget,
+            policy: policy,
+            current: current,
+            room: (prefix) {
+              final shell = envelope(
+                  summaryPrompt: prefix == null ? toolCompactionPrompt : '',
+                  summaryOutput: policy.output);
+              final overhead = estimateChatTokens(
+                  jsonEncode(prefix?._apply(shell) ?? shell));
+              return limit - modelOutputReserve(summaryProvider) - overhead;
+            },
+            prefix: warm ? _ToolSummaryPrefix(envelope(), protocol) : null,
+            summarize: (text, prefix) async {
+              final result = StringBuffer();
+              await streamModel(client,
+                  provider: summaryProvider,
+                  access: access,
+                  affinity: affinity,
+                  stream: stream,
+                  allowed: current,
+                  abort: abort,
+                  timeout: policy.timeout ?? timeout,
+                  usage: handoff.usage, beforeFirstSend: () async {
+                handoff.requests++;
+                if (prefix != null) handoff.forks++;
+              },
+                  promptCacheKey: sendPromptCacheKey ? promptCacheKey : null,
+                  systemPrompt: prefix == null ? toolCompactionPrompt : '',
+                  messages: [
+                    {'role': 'user', 'content': text}
+                  ],
+                  toolSummaryRequest: ToolSummaryRequest._(prefix, temperature,
+                      (cacheKey, sampling) {
+                    if (sampling) temperature = null;
+                    if (cacheKey) {
+                      sendPromptCacheKey = false;
+                      promptCacheKeyRejected = true;
+                    }
+                  }),
+                  onDelta: result.write);
+              return result.toString();
+            });
+        checkAccess();
         estimated = estimate();
-        onToolCompaction?.call(
-            handoff.covered, handoff.steps.length - handoff.covered);
       }
     }
     var excess = estimated - budget;
@@ -677,6 +870,7 @@ Future<void> streamModel(
       // tools and their paired results already generated for this request.
       final current = messages.lastIndexWhere((m) => m['role'] == 'user');
       while (excess > 0 && skipped < current) {
+        final restoringSummary = removed == 0 && retainedSummary != null;
         do {
           final item = history.removeAt(offset);
           excess -= estimateChatTokens(jsonEncode(item));
@@ -685,17 +879,31 @@ Future<void> streamModel(
         } while (skipped < current && messages[skipped]['role'] != 'user');
         // Per-item rounding is approximate. Recheck the whole request
         // before concluding there is no more room to reclaim.
-        if (restorePins(removed) || excess <= 0) {
+        if (restorePins(removed) || restoringSummary || excess <= 0) {
           excess = estimate() - budget;
         }
       }
       if (excess > 0 && estimate() > budget) {
-        throw const ModelInputTooLarge();
+        // Keep full tool results if removing ordinary old turns was enough.
+        // Fall back to clearly labelled receipts only as the last resort.
+        if (policy != null && handoff.canRescue && readPolicy() != null) {
+          handoff.rescue(history, currentTurn, gemini, estimate, budget);
+        }
+        if (estimate() > budget) {
+          if (policy != null && readPolicy() != null) handoff.report(policy);
+          throw const ModelInputTooLarge();
+        }
       }
       if (skipped > 0) {
         messages = messages.skip(skipped).toList();
         onTrim?.call(skipped);
       }
+    }
+    if (policy != null && readPolicy() != null) handoff.report(policy);
+    if (claude && configuredOutput == null) {
+      output = limit - estimate() - 1536 * images.length;
+      // Account for the digits in the actual request too.
+      output = (limit - estimate() - 1536 * images.length).clamp(1, limit - 1);
     }
     key ??= access != null
         ? await access.acquire(provider,
@@ -735,18 +943,43 @@ Future<void> streamModel(
       } on FormatException {
         // Some providers report unsupported cache keys as plain text.
       }
-      if (sendPromptCacheKey && _explicitPromptCacheKeyRejection(body)) {
-        sendPromptCacheKey = false;
-        promptCacheKeyRejected = true;
-        resp = await send();
-      } else {
+      final dropCacheKey =
+          sendPromptCacheKey && _unsupportedOption(body, 'prompt_cache_key');
+      final dropSampling =
+          temperature != null && _unsupportedOption(body, 'temperature');
+      if (!dropCacheKey && !dropSampling) {
+        if (toolSummaryRequest?._prefix?.unsupported(body) == true) {
+          throw const _UnsupportedSummaryPrefix();
+        }
         throw AiFailure.httpStatus('model', resp.statusCode);
       }
+      if (dropCacheKey) {
+        sendPromptCacheKey = false;
+        promptCacheKeyRejected = true;
+      }
+      if (dropSampling) temperature = null;
+      toolSummaryRequest?._rejected(dropCacheKey, dropSampling);
+      resp = await send();
     }
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       await resp.stream.listen(null).cancel();
       throw AiFailure.httpStatus('model', resp.statusCode);
     }
+    usage?._sent(
+        protocol,
+        !chatTurn
+            ? null
+            : {
+                'protocol': protocol,
+                'window': limit,
+                if (temperature != null) 'temperature': temperature,
+                if (temperature == null && _sampling(provider) != null)
+                  'temperatureRejected': true,
+                if (output != null) 'maxOutputTokens': output,
+                if (configuredOutput == null) 'automatic': true,
+                if (responses) 'cacheKeySent': sendPromptCacheKey,
+                if (promptCacheKeyRejected) 'cacheKeyRejected': true,
+              });
     final chunks = resp.stream.timeout(timeout).transform(utf8.decoder);
     final sse = (resp.headers['content-type'] ?? '')
         .toLowerCase()
@@ -762,9 +995,8 @@ Future<void> streamModel(
     }
 
     final firstStep = dispatch.length;
-    final Json obj;
+    final _ModelReply reply;
     if (sse) {
-      final Json? reply;
       try {
         reply = await _readModelStream(
             chunks,
@@ -778,15 +1010,19 @@ Future<void> streamModel(
         // A dropped stream may still have reported billable tokens.
         usage?.finish();
       }
-      obj = reply ?? const <String, dynamic>{};
     } else {
       // Some providers ignore stream=true and return the entire JSON result.
       // Consume it once, without resending the request or replaying a stream.
-      obj = jsonDecode(await chunks.join()) as Json;
-      usage?.observe(obj);
-      usage?.finish();
-      _checkModelReply(obj);
+      final Json obj;
+      try {
+        obj = jsonDecode(await chunks.join()) as Json;
+        usage?.observe(obj);
+      } finally {
+        usage?.finish();
+      }
+      reply = _modelReply(obj, packet: true);
     }
+    final obj = reply.body;
     final msg = gemini
         ? ((obj['candidates'] as List?)?.firstOrNull?['content'])
         : (obj['choices'] as List?)?.firstOrNull?['message'];
@@ -807,6 +1043,8 @@ Future<void> streamModel(
                   ]
                 : msg?['tool_calls'] ?? [];
     final hasCalls = calls.isNotEmpty;
+    if (reply.interruption == null)
+      _checkCompletedReply(obj, protocol, hasCalls);
     final public = _publicOutput(obj, protocol, hasCalls);
     final alreadySent = sent.toString();
     final hasProgress = public.progress.isNotEmpty;
@@ -824,10 +1062,15 @@ Future<void> streamModel(
     }
     if (chatTurn) {
       if (hasCalls && progress.isEmpty && alreadySent.isNotEmpty) {
-        progress[0] = [alreadySent];
+        final visible = PublicChatDeltas().add(alreadySent);
+        if (visible.trim().isNotEmpty) progress[0] = [visible];
       }
-      dispatch.progress(firstStep, progress.remove(0) ?? const [],
-          reset: reset);
+      // A partial call gets no receipt. Keep the public messages on either
+      // side in order, without disclosing any arguments or reasoning.
+      final comments = reply.interruption != null
+          ? [for (final texts in progress.values) ...texts]
+          : progress.remove(0) ?? const <String>[];
+      dispatch.progress(firstStep, comments, reset: reset);
     }
     if (!hasCalls) {
       final recognized = sse ||
@@ -837,19 +1080,25 @@ Future<void> streamModel(
             'gemini' => msg?['parts'] is List,
             _ => msg is Map && msg.containsKey('content'),
           };
-      if (!recognized) throw AiFailure('model_format');
+      if (!recognized && reply.interruption == null)
+        throw AiFailure('model_format');
       final answer = public.answer;
       if (answer.length > sent.length && answer.startsWith(sent.toString())) {
         emit(answer.substring(sent.length));
       }
+    }
+    // Public text and progress have been delivered. Never replay a paid stop.
+    if (reply.interruption case final code?) throw AiFailure(code);
+    if (!hasCalls) {
       if (sent.toString().trim().isNotEmpty) return;
       if (chatTurn && responses && hasProgress && !summarizing) {
         // Explicit commentary alone is an intermediate message, not a
         // tool-free final answer. Preserve its phase and all opaque items.
         final output = obj['output'] as List;
         history.addAll(output);
-        if (toolCompactionThreshold != null) {
-          handoff.steps.add((entries: output.length, outcomes: []));
+        if (toolCompactionPolicy != null) {
+          handoff.steps.add(_ToolStep(
+              output.length, dispatch._steps.sublist(firstStep), const []));
         }
         if (++iterations >= maxToolIterations) {
           requestSummary('请根据已有进度给出最终回答，并明确尚未完成的部分。');
@@ -877,7 +1126,6 @@ Future<void> streamModel(
       }
     }
     final start = history.length;
-    final outcomes = <({Json receipt, Json result})>[];
     if (responses) {
       history.addAll(obj['output']);
     } else if (claude) {
@@ -891,9 +1139,6 @@ Future<void> streamModel(
     for (final (index, executed) in executedBatch.indexed) {
       final name = batch[index].name, id = batch[index].id;
       final result = executed.result;
-      if (toolCompactionThreshold != null) {
-        outcomes.add((receipt: executed.receipt, result: result));
-      }
       final output = jsonEncode(result);
       if (claude) {
         results.add({
@@ -919,8 +1164,9 @@ Future<void> streamModel(
     }
     if (claude) history.add({'role': 'user', 'content': results});
     if (gemini) history.add({'role': 'user', 'parts': results});
-    if (toolCompactionThreshold != null) {
-      handoff.steps.add((entries: history.length - start, outcomes: outcomes));
+    if (toolCompactionPolicy != null) {
+      handoff.steps.add(_ToolStep(history.length - start,
+          dispatch._steps.sublist(firstStep), executedBatch));
     }
     if (++iterations >= maxToolIterations) {
       requestSummary('工具连续执行已达到 $maxToolIterations 轮。请根据已完成的操作回答，明确尚未完成的部分。');

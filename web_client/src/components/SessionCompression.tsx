@@ -14,30 +14,48 @@ import {
   preparedSummary,
   resetSessionCompression,
   watchCompression,
+  type CompressionDecision,
   type CompressionModel,
 } from '../api/compaction';
 import { canCompress, compressionRoute, compressionSize, firstRequestInput } from '../api/compactionView';
-import { clearBranchSummary, compressBranch, summaryBoundary, visibleMessages } from '../api/context';
-import type { AiSession } from '../api/types';
+import {
+  branchSummary,
+  clearBranchSummary,
+  compressBranch,
+  summaryBoundary,
+  visibleMessages,
+} from '../api/context';
+import type { AiChatMessage, AiSession } from '../api/types';
 import { CompressionGuide, RecalledTurns } from './CompressionSettings';
+import { CompressionFacts, manualCompressionNotice } from './CompressionFacts';
 
-function CompressionReport({ report }: Pick<ReturnType<typeof compressionStatus>, 'report'>) {
+function CompressionReport({
+  report,
+  messages,
+  jump,
+}: Pick<ReturnType<typeof compressionStatus>, 'report'> & {
+  messages: AiChatMessage[];
+  jump?: (id: string) => void;
+}) {
   if (!report) return null;
-  const { reason, applied, toolCompaction: tools } = report;
+  const { reason, applied } = report;
   const when = reason === 'cold' ? '闲置后续聊时' : reason === 'before' ? '提问前' : '回答结束后';
   return (
     <div aria-live="polite">
-      {tools && Number.isSafeInteger(tools.covered) && tools.covered > 0 &&
-        Number.isSafeInteger(tools.retained) && tools.retained >= 0 && (
-        <p>本轮在本地归纳了 {tools.covered} 个已完成的工具步骤{tools.retained > 0 && `，保留了最近 ${tools.retained} 步`}。</p>
+      <CompressionFacts report={report} messages={messages} jump={jump} expanded />
+      {!report.decisions?.length && (
+        <>
+          {applied && <p>本轮已使用{applied === 'cold' ? '闲置后续聊时' : '提问前'}生成的摘要。</p>}
+          {report.failed ? (
+            <p>{when}未能完成压缩，原文和此前的摘要仍保留。</p>
+          ) : (
+            reason && reason !== applied && report.checkpoint && <p>{when}已生成自动摘要。</p>
+          )}
+          {report.partial && (report.checkpoint || applied) && (
+            <p>本次仅压缩了部分早期对话，其余内容仍保留原文。</p>
+          )}
+        </>
       )}
-      {applied && <p>本轮已使用{applied === 'cold' ? '闲置后续聊时' : '提问前'}生成的摘要。</p>}
-      {report.failed ? (
-        <p>{when}未能完成压缩，原文和此前的摘要仍保留。</p>
-      ) : reason && reason !== applied && report.checkpoint && (
-        <p>{when}已生成自动摘要。</p>
-      )}
-      {report.partial && (report.checkpoint || applied) && <p>本次仅压缩了部分早期对话，其余内容仍保留原文。</p>}
     </div>
   );
 }
@@ -51,6 +69,7 @@ type Props = {
   setBusy: (busy: boolean) => void;
   saved: (session: AiSession, notice: string) => void;
   conflict: () => void;
+  jump?: (id: string) => void;
 };
 
 export function SessionCompression(props: Props) {
@@ -92,6 +111,7 @@ function Panel({
   saved,
   conflict,
   close,
+  jump,
 }: Props & { close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const working = useRef(false);
@@ -103,12 +123,23 @@ function Panel({
   const settings = compressionOptions();
   const enabled = useSceneEnabled('chat');
   const route = compressionRoute(services.data, model, settings);
-  const messages = visibleMessages(session.messages, tip);
-  const boundary = summaryBoundary(messages, session.contextSummary);
+  const messages = visibleMessages(session.messages, tip ?? session.activeTip);
+  const summary = branchSummary(session, messages);
+  const boundary = summaryBoundary(messages, summary);
+  const covered = messages.slice(0, boundary + 1).filter((m) => m.role === 'user');
   const checkpoint = preparedSummary(session, tip);
   const paused = compressionPaused(session.id);
   const status = compressionStatus(session, tip);
   const previous = firstRequestInput(messages.at(-1)?.usage);
+  const goTo =
+    jump &&
+    ((id: string) => {
+      if (busy) return;
+      close();
+      jump(id);
+    });
+  const originalSize = compressionSize(messages);
+  const currentSize = boundary < 0 ? originalSize : compressionSize(messages, summary);
   const allow =
     !busy &&
     (enabled || !!settings.route || route.followDefault) &&
@@ -141,7 +172,9 @@ function Panel({
     setBusy(true);
     report('');
     try {
-      const result =
+      const result:
+        | (Awaited<ReturnType<typeof api.upsertAiSession>> & { decision?: CompressionDecision })
+        | undefined =
         action === 'clear'
           ? await clearBranchSummary(session, tip)
           : await compressBranch(session, tip, {
@@ -166,11 +199,12 @@ function Panel({
         void client.invalidateQueries({ queryKey: ['aiSessions'] });
       }
       if (!working.current) return;
+      const change = manualCompressionNotice(result?.decision);
       saved(
         result?.session ?? session,
         action === 'clear'
           ? '已清除摘要并丢弃未使用的自动摘要，历史原文已保留。'
-          : '已压缩当前分支的早期对话，历史原文已保留。',
+          : '已压缩当前分支的对话，历史原文已保留。' + change,
       );
       close();
     } catch (e) {
@@ -217,13 +251,20 @@ function Panel({
               : (route.model ?? '不可用，请核对模型和地址')}
         </p>
         <p>会话预算 · {route.budget ? route.budget + ' tokens' : '未配置对话模型'}</p>
-        {!enabled && <p role="status">{sceneOff('chat')} 自动压缩已暂停。{!settings.route && '压缩模型跟随对话，手动压缩也已暂停。'}</p>}
+        {!enabled && (
+          <p role="status">
+            {sceneOff('chat')} 自动压缩已暂停。{!settings.route && '压缩模型跟随对话，手动压缩也已暂停。'}
+          </p>
+        )}
         <p>
-          当前分支文本约 {compressionSize(messages, checkpoint ?? session.contextSummary)} tokens
+          当前分支{boundary >= 0 && <>原文约 {originalSize} tokens，采用摘要后</>}文本约 {currentSize} tokens
           {previous ? '，上轮首次请求输入 ' + previous + ' tokens' : ''}
         </p>
+        {checkpoint && <p>若采用待用摘要，分支文本约 {compressionSize(messages, checkpoint)} tokens。</p>}
+        <p className="text-xs">文本估算不含工具、个人记忆和输出预留，完整请求以实际用量为准。</p>
         <p>
-          常规触发占用 {settings.trigger}%，压缩后目标 {settings.release}%，尽量保留最近 {settings.recent} 轮。
+          常规触发占用 {settings.trigger}%，压缩后目标 {settings.release}%。
+          {settings.recent ? <>尽量保留最近 {settings.recent} 轮。</> : '可压缩全部已完成的问答。'}
         </p>
       </div>
       <div className="rounded-xl border p-3">
@@ -236,7 +277,15 @@ function Panel({
                 ? '已启用自动压缩'
                 : '本书库未开启自动压缩'}
         </p>
-        <CompressionReport report={status.report} />
+        <CompressionReport report={status.report} messages={messages} jump={goTo} />
+        {!status.report && (
+          <CompressionFacts
+            report={messages.at(-1)?.usage?.compaction}
+            messages={messages}
+            jump={goTo}
+            expanded
+          />
+        )}
         <details className="my-1">
           <summary className="cursor-pointer">何时自动压缩</summary>
           <CompressionGuide settings={settings} />
@@ -260,32 +309,56 @@ function Panel({
         </label>
         <p className="text-xs">暂停对当前云库的此会话生效，丢弃未使用的自动摘要。已保存的摘要仍会使用。</p>
       </div>
-      <RecalledTurns sessionId={session.id} messages={messages} />
+      <RecalledTurns sessionId={session.id} messages={messages} jump={goTo} />
       {boundary >= 0 ? (
         <section>
-          <h3 className="font-semibold">
-            已保存的摘要 · 覆盖前 {messages.slice(0, boundary + 1).filter((m) => m.role === 'user').length} 轮
-          </h3>
-          <p className="max-h-48 select-text overflow-auto whitespace-pre-wrap">
-            {session.contextSummary?.text}
-          </p>
+          <h3 className="font-semibold">已保存的摘要 · 覆盖前 {covered.length} 轮</h3>
+          <p className="max-h-48 select-text overflow-auto whitespace-pre-wrap">{summary?.text}</p>
+          {goTo && covered.length > 0 && (
+            <div className="flex flex-wrap gap-3 text-[var(--anx-primary)]">
+              <button type="button" className="min-h-9" disabled={busy} onClick={() => goTo(covered[0].id)}>
+                查看第一轮原问题
+              </button>
+              <button
+                type="button"
+                className="min-h-9"
+                disabled={busy}
+                onClick={() => goTo(messages[boundary].id)}
+              >
+                查看摘要覆盖的最后一答
+              </button>
+            </div>
+          )}
         </section>
       ) : (
         <p>
-          {session.contextSummary ? '已有摘要不适用于当前分支，本次不会使用。' : '当前分支尚未保存摘要。'}
+          {session.contextSummary || session.contextSummaries?.length
+            ? '已有摘要不适用于当前分支，本次不会使用。'
+            : '当前分支尚未保存摘要。'}
         </p>
       )}
       {checkpoint && (
         <section>
-          <h3 className="font-semibold">自动摘要 · 下一问发送时使用</h3>
+          <h3 className="font-semibold">自动摘要 · 待下一问采用</h3>
           <p className="max-h-48 select-text overflow-auto whitespace-pre-wrap">{checkpoint.text}</p>
+          {goTo && (
+            <button
+              type="button"
+              className="min-h-9 text-[var(--anx-primary)]"
+              disabled={busy}
+              onClick={() => goTo(checkpoint.throughId)}
+            >
+              查看待用摘要覆盖的最后一答
+            </button>
+          )}
         </section>
       )}
       {(boundary >= 0 || checkpoint || status.automatic || (settings.enabled && !paused)) &&
         (confirmClear ? (
           <div className="space-y-2 rounded-xl border p-3">
             <p>
-              清除当前分支使用的摘要，并丢弃云库中此会话未使用的自动摘要。共用该摘要的分支也会恢复使用原文。
+              清除当前分支使用的摘要，并丢弃云库中此会话未使用的自动摘要。共用这份摘要的分支也会受影响。
+              下次将从历史原文重新组装，仍受模型窗口限制。
             </p>
             <button
               type="button"
@@ -309,8 +382,11 @@ function Panel({
             {boundary >= 0 || checkpoint ? '清除摘要' : '丢弃待保存结果'}
           </button>
         ))}
-      <p>手动压缩会调用以上模型，可能产生费用。保留最近一轮和全部历史原文，重新生成时只用当前分支原文。</p>
-      {!canCompress(messages) && <p>没有可压缩的完整早期问答。</p>}
+      <p>
+        手动压缩会调用以上模型，可能产生费用。全部问答仍可查看，重新生成时只用当前分支原文。
+        {settings.recent > 0 && '有多轮可压缩时，保留最近一轮。'}
+      </p>
+      {!canCompress(messages) && <p>没有可压缩的完整问答。</p>}
       {error && <p role="alert">{error}</p>}
       {busy ? (
         <p role="status">

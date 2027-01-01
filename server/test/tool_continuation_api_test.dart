@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_cloud_server/server.dart';
+import 'package:anx_cloud_server/services/model_transport.dart'
+    show toolCompactionPrompt;
 import 'package:http/http.dart' as http;
 import 'package:shelf/shelf_io.dart' as io;
 import 'package:test/test.dart';
@@ -24,9 +26,9 @@ void main() {
   late http.Client client;
   late Map<String, String> headers;
   late String searchUrl;
-  late List<_Json> modelRequests, searches;
+  late List<_Json> modelRequests, searches, toolSummaries;
   late List<(String, _Json)> script;
-  late int searchStatus, modelStatus;
+  late int searchStatus, modelStatus, summaryStatus;
   late bool pauseDuringTools, emptyAnswer;
 
   Future<Map<String, String>> visit(String name) async {
@@ -133,9 +135,10 @@ void main() {
       await root.delete(recursive: true);
     });
     modelRequests = [];
+    toolSummaries = [];
     searches = [];
     script = [];
-    searchStatus = modelStatus = 200;
+    searchStatus = modelStatus = summaryStatus = 200;
     pauseDuringTools = emptyAnswer = false;
     upstream.listen((req) async {
       final data = jsonDecode(await utf8.decoder.bind(req).join()) as _Json;
@@ -156,6 +159,18 @@ void main() {
                     }
                 ]
               }));
+      } else if (jsonEncode(data).contains(toolCompactionPrompt)) {
+        toolSummaries.add(data);
+        if (summaryStatus != 200) {
+          res.statusCode = summaryStatus;
+          res.write('PRIVATE-interrupted-summary');
+          await res.close();
+          return;
+        }
+        res.headers.contentType =
+            ContentType('text', 'event-stream', charset: 'utf-8');
+        res.write(
+            'data: {"choices":[{"index":0,"delta":{"content":"可核对摘录 1 和第 5 条材料。"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2500,"completion_tokens":18}}\n\ndata: [DONE]\n\n');
       } else {
         modelRequests.add(data);
         if (pauseDuringTools && modelRequests.length == 3) {
@@ -216,6 +231,14 @@ void main() {
             'apiKey': secret,
             'contextLimit': 16384,
             'maxTokens': 256,
+          },
+          {
+            'id': 'independent',
+            'model': 'other-summary-model',
+            'protocol': 'openai',
+            'baseUrl': '$base/independent/v1',
+            'apiKey': 'INDEPENDENT-ONLY',
+            'contextLimit': 16384,
           }
         ]
       },
@@ -228,7 +251,9 @@ void main() {
   for (final mode in [
     'enabled',
     'active',
+    'independent-summary-provider',
     'missing-summary-provider',
+    'failed-summary',
     'paused-during-tools',
     'disabled',
     'paused',
@@ -240,6 +265,7 @@ void main() {
         () async {
       Map? previous;
       pauseDuringTools = mode == 'paused-during-tools';
+      if (mode == 'failed-summary') summaryStatus = 503;
       final stamp = mode == 'paused' || mode == 'active' ? '$mode.fixture' : '';
       if (stamp.isNotEmpty) {
         final first = await submit('create-existing-turn', managed: false);
@@ -253,7 +279,9 @@ void main() {
           jsonEncode({
             'stamp': policyStamp,
             'enabled': mode != 'disabled',
-            'useConversation': mode != 'missing-summary-provider',
+            'useConversation': !mode.endsWith('-summary-provider'),
+            if (mode == 'independent-summary-provider')
+              'route': jsonEncode(['independent', 'other-summary-model']),
             if (mode == 'missing-summary-provider')
               'route': jsonEncode(['removed-provider', 'removed-model']),
             'trigger': mode == 'below' ? 95 : 12,
@@ -275,8 +303,12 @@ void main() {
       expect(modelRequests, hasLength(4));
       expect(searches, hasLength(1));
       expect(searches.single['query'], query);
-      final applied =
-          ['enabled', 'active', 'missing-summary-provider'].contains(mode);
+      final applied = [
+        'enabled',
+        'active',
+        'independent-summary-provider',
+        'missing-summary-provider'
+      ].contains(mode);
       for (final (i, request) in modelRequests.indexed) {
         final compressed = applied && i == 3;
         final prompt = jsonEncode(request['messages']);
@@ -291,6 +323,9 @@ void main() {
         }
       }
       final last = jsonEncode(modelRequests.last['messages']);
+      for (var source = 1; source <= 5; source++) {
+        expect('https://example.org/$source'.allMatches(last), hasLength(1));
+      }
       expect(last, contains('可核对摘录 1'));
       expect(last, contains('tool_calculator'));
       expect(last, contains('42'));
@@ -306,7 +341,10 @@ void main() {
       expect(reply['toolSteps'].last['result'], 42);
       expect(jsonEncode(session),
           isNot(matches(RegExp('结果摘要|TAIL_MARKER|SEARCH_MARKER'))));
-      final result = await report(wait: applied);
+      final result = await report(wait: applied || mode == 'failed-summary');
+      final saved = reply['usage']['compaction']?['toolCompaction'];
+      expect(reply['usage']['requestCount'], 4);
+      expect(saved, result?['toolCompaction']);
       if (pauseDuringTools) {
         expect(
             (await get('web/state'))['entries']
@@ -320,14 +358,35 @@ void main() {
         expect(result['sessionStamp'], stamp);
         expect(result['revision'], session['revision']);
         expect(result['messageId'], reply['id']);
-        expect(result['toolCompaction'], {'covered': 1, 'retained': 2});
+        final summary = result['toolCompaction'];
+        expect(summary['covered'], 1);
+        expect(summary['retained'], 2);
+        expect(summary['summarized'], 1);
+        expect(summary['requests'], 1);
+        expect(summary['usage']['inputTokens'], 2500);
+        expect(summary['usage']['outputTokens'], 18);
+        expect(toolSummaries.single['model'], 'main');
+        expect(toolSummaries.single['tools'], isNull);
+        expect(jsonEncode(toolSummaries.single), contains('可核对摘录 5'));
+        expect(jsonEncode(toolSummaries.single), contains(rawTail));
+        expect(jsonEncode(toolSummaries.single), isNot(contains(secret)));
         expect(result['checkpoint'], isNull);
         expect(jsonEncode(result), isNot(contains('MARKER')));
+      } else if (mode == 'failed-summary') {
+        expect(toolSummaries.single['model'], 'main');
+        expect(result!['toolCompaction']['failed'], true);
+        expect(result['toolCompaction']['retained'], 3);
+        expect(result['toolCompaction']['summarized'], 0);
+        expect(result['toolCompaction']['covered'], 0);
+        expect(result['toolCompaction']['requests'], 1);
+        expect(jsonEncode([result, reply, modelRequests]),
+            isNot(contains('PRIVATE-interrupted-summary')));
       } else {
         expect(result?['toolCompaction'], isNull);
+        expect(toolSummaries, isEmpty);
       }
       expect(modelRequests, hasLength(4),
-          reason: 'no separate model summary for a tool handoff');
+          reason: 'a summary must not replay a main step or repeat a lookup');
     });
   }
 

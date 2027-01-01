@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:anx_cloud_server/services/ai_failure.dart';
 import 'package:anx_cloud_server/services/cloud_services_config.dart'
     show ServicesChanged;
 import 'package:anx_cloud_server/services/model_transport.dart';
@@ -6,6 +7,8 @@ import 'package:anx_cloud_server/services/reading_visualization.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:test/test.dart';
+
+import 'model_frames.dart';
 
 void main() {
   const messages = [
@@ -30,7 +33,7 @@ void main() {
           _ => 'max_tokens',
         };
         expect(options[field], 3333);
-        expect(options['temperature'], protocol == 'responses' ? null : 0.27);
+        expect(options['temperature'], 0.27);
         expect(request.url.queryParameters.containsKey('key'), false);
         expect(
             request.headers[switch (protocol) {
@@ -164,6 +167,97 @@ void main() {
       expect(requests, 2);
     });
   }
+  for (final (protocol, field) in [
+    ('openai', 'max_tokens'),
+    ('responses', 'max_output_tokens'),
+    ('gemini', 'maxOutputTokens'),
+    ('anthropic', 'max_tokens'),
+  ]) {
+    final provider = {
+      'model': 'gateway-alias',
+      'baseUrl': 'http://localhost/v1',
+      'protocol': protocol,
+      'contextLimit': 4096,
+    };
+    test('$protocol rejects output beyond the window before a paid request',
+        () async {
+      var requests = 0;
+      final client = MockClient((req) async {
+        requests++;
+        return http.Response(jsonEncode(modelFrame(protocol, [])), 200);
+      });
+      addTearDown(client.close);
+      for (final max in [4096, 12000]) {
+        await expectLater(
+            streamModel(client,
+                provider: {...provider, 'maxTokens': max},
+                systemPrompt: '',
+                messages: messages,
+                onDelta: (_) => fail('no text expected')),
+            throwsA(isA<ModelInputTooLarge>()));
+      }
+      expect(requests, 0);
+    });
+
+    test(
+        '$protocol maps the requested output and temperature on every tool round',
+        () async {
+      for (final max in [null, 3000]) {
+        var requests = 0;
+        int? firstAutomatic;
+        final client = MockClient((req) async {
+          final Json body = jsonDecode(utf8.decode(req.bodyBytes));
+          final Json options = body['generationConfig'] ?? body;
+          final fields = options.keys.where(const {
+            'max_tokens',
+            'max_completion_tokens',
+            'max_output_tokens',
+            'maxOutputTokens'
+          }.contains);
+          if (max == null && protocol != 'anthropic') {
+            expect(fields, isEmpty,
+                reason: 'Leave the output limit to the provider');
+          } else {
+            expect(fields, [field]);
+            if (max == null) {
+              expect(options[field], inExclusiveRange(0, 4096));
+              if (firstAutomatic case final first?) {
+                expect(options[field], lessThan(first),
+                    reason: 'Tool results use part of the remaining context');
+              }
+              firstAutomatic ??= options[field] as int;
+            } else {
+              expect(options[field], max,
+                  reason: 'No silent quarter-window cap');
+            }
+          }
+          expect(options['temperature'], max == null ? 0.8 : 0);
+          expect(++requests, lessThanOrEqualTo(2));
+          return http.Response(
+              jsonEncode(modelFrame(protocol,
+                  requests == 1 ? [toolCall('read', 'calculator')] : [])),
+              200);
+        });
+        addTearDown(client.close);
+        final answer = StringBuffer();
+        await streamModel(client,
+            provider: {
+              ...provider,
+              if (max != null) ...{'maxTokens': max, 'temperature': 0},
+            },
+            systemPrompt: '',
+            messages: messages,
+            tools: {
+              'calculator': ReaderTool.structured(
+                  'calculate', {}, (_) async => {'result': 42})
+            },
+            onDelta: answer.write);
+        expect(answer.toString(), 'done');
+        expect(requests, 2);
+      }
+    });
+  }
+
   test(
       'web and native agree on sampling and budget fields for automatic and explicit reasoning',
       () async {
@@ -172,7 +266,7 @@ void main() {
       ('o1-preview', 'high', 'max_completion_tokens', null),
       ('openai/o3-mini', 'auto', 'max_completion_tokens', null),
       ('gpt-5.2', 'auto', 'max_completion_tokens', null),
-      ('private-alias', 'high', 'max_completion_tokens', null),
+      ('private-alias', 'high', 'max_completion_tokens', 0.6),
       ('private-alias', 'auto', 'max_tokens', 0.6),
     ]) {
       final provider = {
@@ -180,7 +274,7 @@ void main() {
         'baseUrl': 'http://127.0.0.1/v1',
         'protocol': 'openai',
         'effort': effort,
-        'maxTokens': 12000,
+        'maxTokens': 3000,
         'contextLimit': 4096,
         'temperature': 0.6,
       };
@@ -193,11 +287,10 @@ void main() {
       final client = MockClient((req) async {
         final web = jsonDecode(req.body);
         for (final data in [native, web]) {
-          expect(data[key], 1024);
-          expect(
-              data[
-                  temperature == null ? 'max_tokens' : 'max_completion_tokens'],
-              isNull);
+          expect(data[key], 3000);
+          final other =
+              key == 'max_tokens' ? 'max_completion_tokens' : 'max_tokens';
+          expect(data.containsKey(other), isFalse);
           expect(data['temperature'], temperature);
           expect(data['reasoning_effort'],
               model == 'private-alias' && effort == 'high' ? 'high' : null);
@@ -420,6 +513,298 @@ void main() {
     expect(keys, everyElement('anx-stable-library-session-fixture'));
     expect(toolNames, hasLength(24));
     expect(toolNames, everyElement(['lookup', 'z_tool']));
+  });
+
+  for (final (model, effort, sampling, reasoning) in [
+    ('gpt-4o', 'high', 0.6, null),
+    ('o1-preview', 'high', null, null),
+    ('openai/o3-mini', 'medium', null, 'medium'),
+    ('gpt-5.2', 'auto', null, null),
+    ('private-alias', 'high', 0.6, 'high'),
+    ('private-alias', 'auto', 0.6, null),
+  ]) {
+    test(
+        'Responses maps $model with effort $effort independently from sampling',
+        () async {
+      final provider = {
+        'protocol': 'responses',
+        'model': model,
+        'baseUrl': 'http://localhost/v1',
+        'maxTokens': 3000,
+        'contextLimit': 4096,
+        'temperature': 0.6,
+        'effort': effort,
+      };
+      final native = <String, dynamic>{
+        'model': model,
+        'input': messages,
+        'max_completion_tokens': 8192,
+        if (effort != 'auto') 'reasoning': {'effort': effort},
+      };
+      nativeGeneration(native, provider, 'provider');
+      final client = MockClient((req) async {
+        final web = jsonDecode(utf8.decode(req.bodyBytes));
+        expect(req.url.path, '/v1/responses');
+        for (final frame in [native, web]) {
+          expect(frame['input'], isNotEmpty);
+          expect(frame['max_output_tokens'], 3000);
+          expect(frame.containsKey('max_completion_tokens'), isFalse);
+          expect(frame.containsKey('max_tokens'), isFalse);
+          expect(frame.containsKey('temperature'), sampling != null);
+          expect(frame['temperature'], sampling);
+          expect(frame.containsKey('reasoning_effort'), isFalse);
+          expect(frame['reasoning'],
+              reasoning == null ? null : {'effort': reasoning});
+        }
+        return http.Response(jsonEncode(modelFrame('responses', [])), 200);
+      });
+      addTearDown(client.close);
+      final text = StringBuffer();
+      await streamModel(client,
+          provider: provider,
+          systemPrompt: '',
+          messages: messages,
+          stream: false,
+          onDelta: text.write);
+      expect(text.toString(), 'done');
+    });
+  }
+
+  const alias = {
+    'protocol': 'responses',
+    'model': 'private-alias',
+    'baseUrl': 'http://localhost/v1',
+    'maxTokens': 3000,
+    'temperature': 0,
+    'effort': 'high',
+  };
+  const key = 'prompt_cache_key', temp = 'temperature';
+  for (final status in [400, 422]) {
+    for (final rejected in [
+      [
+        [temp]
+      ],
+      [
+        [temp, key]
+      ],
+      [
+        [temp],
+        [key]
+      ],
+      [
+        [key],
+        [temp]
+      ],
+    ]) {
+      test(
+          'Responses $status drops only rejected fields $rejected throughout the tool loop',
+          () async {
+        var requests = 0, calls = 0, accepted = 0;
+        Json? original;
+        final removed = <String>{};
+        final client = MockClient((req) async {
+          final Json frame = jsonDecode(utf8.decode(req.bodyBytes));
+          final index = requests++;
+          expect(requests, lessThanOrEqualTo(rejected.length + 2));
+          expect(frame.containsKey(temp), !removed.contains(temp));
+          expect(frame.containsKey(key), !removed.contains(key));
+          if (!removed.contains(temp)) expect(frame[temp], 0);
+          if (!removed.contains(key)) expect(frame[key], 'anx-fixture');
+          expect(frame['reasoning'], {'effort': 'high'});
+          expect(frame['store'], isFalse);
+          expect(frame['max_output_tokens'], 3000);
+          expect(frame['tools'], isNotEmpty);
+          original ??= Map.of(frame);
+          if (accepted == 0) {
+            final expected = Map.of(original!);
+            for (final field in removed) {
+              expected.remove(field);
+            }
+            expect(frame, expected);
+          }
+          if (index < rejected.length) {
+            final fields = rejected[index];
+            removed.addAll(fields);
+            return http.Response(
+                jsonEncode({
+                  'error': {
+                    'message': 'Unsupported parameter: ${fields.join(', ')}',
+                    'code': 'unsupported_parameter',
+                    if (fields.length == 1) 'param': fields.single
+                  }
+                }),
+                status);
+          }
+          return http.Response(
+              jsonEncode(modelFrame('responses',
+                  ++accepted == 1 ? [toolCall('read', 'calculator')] : [])),
+              200);
+        });
+        addTearDown(client.close);
+        final answer = StringBuffer();
+        await streamModel(client,
+            provider: alias,
+            systemPrompt: 'system',
+            messages: messages,
+            promptCacheKey: 'anx-fixture',
+            stream: false,
+            tools: {
+              'calculator': ReaderTool.structured('calculate', {}, (_) async {
+                calls++;
+                return {'result': 42};
+              })
+            },
+            onDelta: answer.write);
+        expect(answer.toString(), 'done');
+        expect(requests, rejected.length + 2);
+        expect(calls, 1);
+      });
+    }
+  }
+
+  test('aliases honor a named unsupported field even without a JSON message',
+      () async {
+    for (final response in [
+      '{"error":{"code":"unsupported_parameter","param":"temperature"}}',
+      'Temperature is not supported on this model.',
+    ]) {
+      var count = 0;
+      final client = MockClient((req) async {
+        final body = jsonDecode(req.body);
+        expect(body['max_completion_tokens'], 3000);
+        expect(body['reasoning_effort'], 'high');
+        expect(body.containsKey('max_tokens'), isFalse);
+        if (++count == 1) {
+          expect(body[temp], 0);
+          return http.Response(response, 422);
+        }
+        expect(body.containsKey(temp), isFalse);
+        return http.Response(jsonEncode(modelFrame('openai', [])), 200);
+      });
+      addTearDown(client.close);
+      final text = StringBuffer();
+      await streamModel(client,
+          provider: {...alias, 'protocol': 'openai'},
+          systemPrompt: '',
+          messages: messages,
+          onDelta: text.write);
+      expect(count, 2);
+      expect(text.toString(), 'done');
+    }
+  });
+
+  test(
+      'an unrelated structured error cannot drop a field quoted as a suggestion',
+      () async {
+    for (final error in [
+      {
+        'code': 'unsupported_parameter',
+        'param': 'tools',
+        'message':
+            'Unsupported parameter: tools. Keep prompt_cache_key and temperature.',
+      },
+      {
+        'code': 'invalid_value',
+        'param': 'temperature',
+        'message': 'Temperature must be a number between 0 and 1.',
+      },
+    ]) {
+      var count = 0;
+      final client = MockClient((req) async {
+        count++;
+        return http.Response(jsonEncode({'error': error}), 400);
+      });
+      addTearDown(client.close);
+      await expectLater(
+          streamModel(client,
+              provider: alias,
+              systemPrompt: '',
+              messages: messages,
+              promptCacheKey: 'anx-fixture',
+              onDelta: (_) => fail('no text expected')),
+          throwsA(
+              isA<AiFailure>().having((e) => e.code, 'code', 'model_http')));
+      expect(count, 1);
+    }
+  });
+
+  test(
+      'a repeated temperature rejection stops after a single compatibility retry',
+      () async {
+    var count = 0;
+    final client = MockClient((req) async {
+      final frame = jsonDecode(req.body);
+      expect(frame.containsKey(temp), ++count == 1);
+      expect(frame[key], 'anx-fixture');
+      return http.Response(
+          '{"error":{"message":"Unsupported value: temperature. Only default (1) is supported."}}',
+          400);
+    });
+    addTearDown(client.close);
+    await expectLater(
+        streamModel(client,
+            provider: alias,
+            systemPrompt: '',
+            messages: messages,
+            promptCacheKey: 'anx-fixture',
+            onDelta: (_) => fail('no text expected')),
+        throwsA(isA<AiFailure>().having((e) => e.code, 'code', 'model_http')));
+    expect(count, 2);
+  });
+
+  test(
+      'unrelated 400/422 responses and non-compatibility statuses are not retried',
+      () async {
+    for (final (status, error) in [
+      (400, 'Unknown parameter: tools'),
+      (422, 'Missing required parameter: input'),
+      (400, 'Invalid API key'),
+      (401, 'Unsupported parameter: temperature'),
+      (429, 'Unsupported parameter: prompt_cache_key'),
+      (500, 'Unsupported parameter: temperature'),
+    ]) {
+      var count = 0;
+      final client = MockClient((req) async {
+        count++;
+        return http.Response(
+            jsonEncode({
+              'error': {'message': error}
+            }),
+            status);
+      });
+      addTearDown(client.close);
+      await expectLater(
+          streamModel(client,
+              provider: alias,
+              systemPrompt: '',
+              messages: messages,
+              promptCacheKey: 'anx-fixture',
+              onDelta: (_) => fail('no text expected')),
+          throwsA(isA<AiFailure>()
+              .having((e) => e.message, 'message', isNot(contains(error)))));
+      expect(count, 1, reason: 'Unexpected retry after $error');
+    }
+  });
+
+  test('a settings change blocks the compatibility retry for sampling',
+      () async {
+    var count = 0, allowed = true;
+    final client = MockClient((req) async {
+      count++;
+      allowed = false;
+      return http.Response(
+          '{"error":{"message":"Unsupported parameter: temperature"}}', 422);
+    });
+    addTearDown(client.close);
+    await expectLater(
+        streamModel(client,
+            provider: alias,
+            systemPrompt: '',
+            messages: messages,
+            allowed: () => allowed,
+            onDelta: (_) => fail('no text expected')),
+        throwsA(isA<ServicesChanged>()));
+    expect(count, 1);
   });
 
   test('retries once only after explicit prompt_cache_key rejection', () async {

@@ -25,7 +25,8 @@ import { CustomPalette } from '../components/CustomPalette';
 import { ReaderHelp } from '../components/ReaderHelp';
 import { CloudStoragePanel } from '../components/CloudStoragePanel';
 import { SharedTranslationSettings } from '../components/SharedTranslationSettings';
-import { ProviderDetails, clearKeys, testDraft } from '../components/ProviderDetails';
+import { defaultContext, defaultTemperature, generationIssue } from '../api/modelParameters';
+import { ProviderDetails, GenerationInput, GenerationSummary, clearKeys, testDraft } from '../components/ProviderDetails';
 import { aiTabChoice } from '../api/sessionChoice';
 import { PersonalMemory, AutomaticMemory } from '../components/PersonalMemory';
 import { ShelfAppearance } from '../components/ShelfAppearance';
@@ -81,16 +82,6 @@ import type {
 import { READER_PALETTES, type PaletteId, type ThemeModePref } from '../theme/readerPalette';
 import { fontFormats, useFontAssets } from '../theme/fonts';
 import { useAnxTheme } from '../theme/ThemeContext';
-
-function validGeneration(p: AiProviderConfig) {
-  const temperature = p.temperature ?? 0.8;
-  return (
-    Number.isFinite(temperature) &&
-    temperature >= 0 &&
-    temperature <= 2 &&
-    (p.maxTokens == null || (Number.isInteger(p.maxTokens) && p.maxTokens >= 1 && p.maxTokens <= 2500000))
-  );
-}
 
 interface SettingsPageProps {
   onLoggedOut: () => void;
@@ -179,6 +170,8 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
         data.ai.providers.map((p) => ({
           ...p,
           apiKey: '',
+          temperature: p.temperature ?? defaultTemperature,
+          contextLimit: p.contextLimit ?? defaultContext,
           models: p.models?.filter((m) => m !== p.model),
         })),
       );
@@ -364,7 +357,8 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
         protocol: 'openai',
         baseUrl: 'https://api.openai.com/v1',
         model: 'gpt-4o-mini',
-        temperature: 0.8,
+        temperature: defaultTemperature,
+        contextLimit: defaultContext,
         apiKey: '',
       },
     ]);
@@ -819,7 +813,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
             {item === 'roles' && <CompanionCatalog knowledgeTab="roles" />}
             {item === 'memory' && (
               <>
-                <AutomaticMemory expanded />
+                <AutomaticMemory expanded modelLink={aiLink('models', '按场景指定模型')} />
                 <section className="anx-panel space-y-3 p-4 text-sm" aria-label="管理个人记忆">
                   <h3 className="font-semibold">管理个人记忆</h3>
                   <PersonalMemory sessionId={aiTabChoice().id} />
@@ -878,7 +872,7 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                       rpm < 0 ||
                       rpm > 100000 ||
                       providers.some(
-                        (p) => !p.model.trim() || !p.name.trim() || !p.baseUrl.trim() || !validGeneration(p),
+                        (p) => !p.model.trim() || !p.name.trim() || !p.baseUrl.trim() || !!generationIssue(p),
                       )
                     }
                     onClick={() => {
@@ -896,6 +890,8 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                           providers: providers.map((p) => ({
                             ...p,
                             models: modelList(p),
+                            temperature: p.temperature ?? defaultTemperature,
+                            contextLimit: p.contextLimit ?? defaultContext,
                             maxTokens: p.maxTokens ?? null,
                           })),
                           routes,
@@ -1033,8 +1029,9 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                             {impact}
                           </p>
                         )}
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                           <select
+                            aria-label="供应商默认协议"
                             value={prov.protocol}
                             onChange={(e) =>
                               patchProv({
@@ -1058,21 +1055,22 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                             value={prov.baseUrl}
                             onChange={(e) => patchProv({ baseUrl: e.target.value, ...clearKeys(prov) })}
                             placeholder="Base URL（如 https://api.openai.com/v1）"
-                            className="h-9 rounded-xl border px-2.5 outline-none sm:col-span-2"
+                            className="h-9 rounded-xl border px-2.5 outline-none"
                             style={{
                               backgroundColor: 'var(--anx-surface-container)',
                               borderColor: 'var(--anx-outline-variant)',
                             }}
                           />
-                          <label className="flex items-center gap-2 text-sm">
-                            上下文上限
-                            <input
-                              type="number"
-                              min={1024}
-                              max={10000000}
-                              className="w-28 rounded-xl border p-2"
-                              value={prov.contextLimit ?? 256000}
-                              onChange={(e) => patchProv({ contextLimit: Number(e.target.value) })}
+                          <label className="grid gap-1">
+                            上下文上限（tokens）
+                            <GenerationInput
+                              aria-label="供应商上下文上限"
+                              min={1}
+                              step={1}
+                              className="w-full rounded-xl border p-2"
+                              value={prov.contextLimit}
+                              placeholder={String(defaultContext)}
+                              onValue={(contextLimit) => patchProv({ contextLimit })}
                             />
                           </label>
                           <label className="grid gap-1 break-all">
@@ -1136,13 +1134,14 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                           />
                           <label className="flex items-center gap-2 text-[12px]">
                             <span className="opacity-70">温度</span>
-                            <input
-                              type="number"
-                              step={0.1}
+                            <GenerationInput
+                              aria-label="温度"
+                              step="any"
                               min={0}
                               max={2}
-                              value={prov.temperature ?? 0.8}
-                              onChange={(e) => patchProv({ temperature: Number(e.target.value) })}
+                              value={prov.temperature}
+                              placeholder={String(defaultTemperature)}
+                              onValue={(temperature) => patchProv({ temperature })}
                               className="h-9 w-20 rounded-xl border px-2 outline-none"
                               style={{
                                 backgroundColor: 'var(--anx-surface-container)',
@@ -1152,29 +1151,18 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                           </label>
                           <label className="flex items-center gap-2 text-[12px] sm:col-span-2">
                             输出上限（tokens）
-                            <input
-                              type="number"
+                            <GenerationInput
+                              aria-label="输出上限（tokens）"
                               min={1}
-                              max={2500000}
                               step={1}
                               placeholder="自动"
-                              value={prov.maxTokens ?? ''}
-                              onChange={(e) =>
-                                patchProv({
-                                  maxTokens: e.target.value === '' ? null : Number(e.target.value),
-                                })
-                              }
-                              className="h-9 w-28 rounded-xl border px-2 outline-none"
+                              value={prov.maxTokens}
+                              onValue={(maxTokens) => patchProv({ maxTokens: maxTokens ?? null })}
+                              className="h-9 min-w-0 flex-1 rounded-xl border px-2 outline-none"
                             />
                           </label>
                         </div>
-                        {!validGeneration(prov) && (
-                          <p role="alert">温度应在 0 到 2 之间，输出上限请留空或填写 1 到 2500000 的整数。</p>
-                        )}
-                        <p className="text-xs opacity-80">
-                          输出留空为自动，最多占模型上下文的四分之一。压缩、追问等任务保留各自的上限。
-                          Anthropic 温度最高为 1，Responses 和推理模型不发送温度。
-                        </p>
+                        <GenerationSummary provider={prov} />
                       </div>
                     );
                   })}

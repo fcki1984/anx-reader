@@ -15,6 +15,7 @@ class _Turn {
   _Turn(this.protocol);
   final String protocol;
   final requests = <Json>[];
+  final summaries = <Json>[];
   final receipts = <List<Json>>[];
   final handoffs = <(int, int)>[];
   final completed = <(String, String?)>[];
@@ -85,7 +86,27 @@ class _Turn {
       List<({String name, Json args})> replay = const [],
       double? temperature}) async {
     final client = MockClient((req) async {
-      requests.add(jsonDecode(utf8.decode(req.bodyBytes)));
+      final data = utf8.decode(req.bodyBytes);
+      final body = jsonDecode(data) as Json;
+      if (data.contains(toolCompactionPrompt)) {
+        summaries.add(body);
+        final evidence = [
+          for (final marker in [
+            'evidence-1',
+            'evidence-2',
+            'search_429',
+            'book label',
+            'author name',
+            'public evidence',
+          ])
+            if (data.contains(marker)) marker,
+        ];
+        return http.Response(
+            jsonEncode(modelFrame(protocol, []))
+                .replaceFirst('"done"', jsonEncode(evidence.join(' '))),
+            200);
+      }
+      requests.add(body);
       final frame = frames.removeAt(0);
       if (frame is http.Response) return frame;
       if (frame == 'empty') {
@@ -145,8 +166,18 @@ class _Turn {
       replayQueries: replay,
       abort: abort,
       allowed: allowed,
-      toolCompactionThreshold: threshold,
-      onToolCompaction: (count, left) => handoffs.add((count, left)),
+      toolCompactionPolicy: threshold == null
+          ? null
+          : () {
+              final trigger = threshold();
+              if (trigger == null) return null;
+              return ToolCompactionPolicy(
+                threshold: trigger,
+                material: 0,
+                question: 'ORIGINAL-QUESTION',
+                report: (r) => handoffs.add((r['covered'], r['retained'])),
+              );
+            },
     );
   }
 }
@@ -482,7 +513,10 @@ void main() {
       final unfinished = throwsA(isA<FormatException>()
           .having((e) => e.message, 'message', 'Incomplete model reply'));
       for (final (frame, matcher) in <(Object, Matcher)>[
-        (http.Response(jsonEncode(incomplete), 200), unfinished),
+        (
+          http.Response(jsonEncode(incomplete), 200),
+          protocol == 'responses' ? unfinished : _code('model_length')
+        ),
         if (protocol == 'responses')
           (unfinishedCall({'status': 'in_progress'}), unfinished),
         if (protocol == 'gemini') ...[
@@ -634,6 +668,8 @@ void main() {
           threshold: () => 3600, images: true);
       expect(turn.requests, hasLength(5));
       expect(turn.handoffs, [(1, 2), (2, 2)]);
+      expect(turn.summaries, hasLength(2));
+      expect(jsonEncode(turn.summaries), isNot(contains('IMAGE-FIXTURE')));
       expect(turn.completed, hasLength(5));
       expect(turn.receipts.last, hasLength(5));
       expect(turn.receipts.last[1]['code'], 'search_429');
@@ -925,6 +961,7 @@ void main() {
     expect(data, contains('book label'));
     expect(data, contains('author name'));
     expect(data, isNot(contains('PRIVATE')));
+    expect(jsonEncode(turn.summaries), isNot(contains('PRIVATE')));
     expect(jsonEncode(turn.receipts), isNot(contains('public evidence')));
   });
 

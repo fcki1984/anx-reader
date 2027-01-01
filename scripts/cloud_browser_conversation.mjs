@@ -28,11 +28,13 @@ export async function checkConversation({
     if (turn === 4) branch.push({ role: 'assistant', id: 'tool', content: '隐藏工具回执', internal: true });
     const text =
       turn === 5
-        ? '## 光的传播\n\n' +
+        ? '## 光的传播\n\nİstanbul 🌊 城市历史。\n\n' +
           '第一组实验先记录相同的测量距离。\n\n'.repeat(30) +
           '蓝宝石折射。\n\n' +
           '第二组实验记录相同的入射角度。\n\n'.repeat(15)
-        : '这是一组离线的讨论样本，检查字号、定位和滚动。'.repeat(3);
+        : turn === 6
+          ? '```text\n开头' + '很宽的代码行'.repeat(50) + 'İstanbul 横向命中\n```'
+          : '这是一组离线的讨论样本，检查字号、定位和滚动。'.repeat(3);
     branch.push({ role: 'assistant', id: 'a' + turn, content: text });
   }
   const mainTip = branch.length - 1;
@@ -166,7 +168,7 @@ export async function checkConversation({
       console.log('PASS PDF turn search stays above a simulated 300px visual viewport keyboard');
     }
     assert.equal(await results.count(), 14);
-    for (const query of ['琥珀', '隐藏工具', '只给模型', '20']) {
+    for (const query of ['琥珀', '隐藏工具', '只给模型', '20', '代码或字符图']) {
       await search.fill(query);
       await page.getByText('当前分支没有匹配的轮次', { exact: true }).waitFor();
     }
@@ -191,6 +193,27 @@ export async function checkConversation({
       point = await hit.boundingBox();
     assert(point.y >= bounds.y && point.y < bounds.y + bounds.height, JSON.stringify({ bounds, point }));
     assert.match(await nav.innerText(), /^5\s*\/\s*14$/);
+    await nav.click();
+    await search.fill('横向命中');
+    assert.equal(await results.locator('mark').innerText(), '横向命中');
+    await search.press('Enter');
+    await paint();
+    const wide = row('a6').locator('pre code');
+    const visibility = await wide.evaluate(node => {
+      const scroller = node.closest('.anx-book-block-scroll') ?? node.parentElement;
+      const rect = scroller.getBoundingClientRect();
+      const range = document.createRange();
+      const at = node.textContent.indexOf('横向命中');
+      range.setStart(node.firstChild, at);
+      range.setEnd(node.firstChild, at + 4);
+      const selected = range.getBoundingClientRect();
+      return { moved: scroller.scrollLeft > 0, visible: selected.left >= rect.left && selected.right <= rect.right };
+    });
+    assert.deepEqual(visibility, { moved: true, visible: true });
+    await button('返回第 5 轮').click();
+    await paint();
+    assert.equal(await wide.evaluate(node => (node.closest('.anx-book-block-scroll') ?? node.parentElement).scrollLeft), 0);
+    assert(Math.abs((await hit.boundingBox()).y - point.y) < 2);
     await number(2);
     assert(Math.abs(await top('q2')) <= 2);
     await snap('turns-' + where + '-return');
@@ -272,8 +295,25 @@ export async function checkConversation({
   await paint();
   assert(Math.abs(await top('q7')) <= 2);
   await page.goto(target + '&message=alternate-q');
-  await page.waitForURL(target);
+  // The one-time scroll is consumed, but a temporary sibling is
+  // identified by its exact answer until we return to the saved branch.
+  const alternate = target + '&answer=alternate-a';
+  await page.waitForURL(alternate);
   await row('alternate-q').waitFor();
+  assert.equal(await row('q7').count(), 0);
+  await nav.click();
+  await search.fill('琥珀');
+  assert.equal(await results.count(), 1);
+  await search.press('Enter');
+  await search.waitFor({ state: 'hidden' });
+  assert.match(await nav.innerText(), /^2\s*\/\s*2$/);
+  await page.goBack();
+  await page.waitForURL(target);
+  await row('q7').waitFor();
+  assert.equal(await row('alternate-q').count(), 0);
+  await page.goForward();
+  await page.waitForURL(alternate);
+  await row('alternate-a').waitFor();
   assert.equal(await row('q7').count(), 0);
   assert.equal(sessions[0].activeTip, mainTip);
   assert.equal(sent.length, 0);
@@ -322,11 +362,24 @@ export async function checkConversation({
   await page.goto(url + '/read/b');
   await page.locator('[data-pdf-page] canvas').first().waitFor();
   await revealReaderToolbar(page);
-  await page.getByTitle('AI 对话', { exact: true }).click();
+  // At 320px the PDF toolbar may reserve a slot for a sync warning
+  // or reading history and move AI to the book menu.
+  const pdfAi = page.getByTitle('AI 对话', { exact: true });
+  if (!await pdfAi.isVisible()) await button('更多阅读操作').click();
+  await pdfAi.click();
   await page.getByLabel('本书对话').selectOption('b1');
   await row('q14').waitFor();
   await checkGeometry('pdf');
   await verifyTurns('pdf');
+  // The compact reader panel reserves room for the transcript. Verify its
+  // actual scrollable editor, then check all six lines after expanding.
+  await input.fill('较长的草稿\n'.repeat(9) + '最后一行');
+  await paint();
+  assert(await input.evaluate(el => el.scrollHeight > el.clientHeight && el.clientHeight > 40));
+  await button('展开书内对话').click();
+  await button('收起书内对话').waitFor();
+  await paint();
+  assert.equal(await input.inputValue(), '较长的草稿\n'.repeat(9) + '最后一行');
   await growth('pdf');
   assert.deepEqual(await font(), base);
   await page.goto(url + '/ai?session=a2');
