@@ -1272,7 +1272,6 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
                       翻译要求
                       <textarea
                         className="anx-field"
-                        maxLength={32768}
                         placeholder="可选，例如保留人物称谓"
                         value={requirements ?? String(translation.values.translationRequirements ?? '')}
                         disabled={

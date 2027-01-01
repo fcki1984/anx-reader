@@ -16,7 +16,7 @@ const citations = [
   { index: 2, bookKey: 'book', bookTitle: '小河', chapter: '桥', locator: 'p', excerpt: '借你读两天。' },
 ];
 
-async function renderView() {
+async function renderView(saved = view, sources = citations) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const target = document.createElement('main');
   document.body.append(target);
@@ -33,8 +33,8 @@ async function renderView() {
           sessionId="a&b"
           revision={42}
           position={3}
-          view={{ ...view, available }}
-          citations={citations}
+          view={{ ...saved, available }}
+          citations={sources}
           onDraft={onDraft}
         />,
       ),
@@ -105,7 +105,7 @@ it('opens each saved view by its original position, including after a broken ent
   } finally { await act(async () => root.unmount()); }
 });
 
-it('keeps bounded, deduplicated evidence and text without loading code until opened', async () => {
+it('keeps deduplicated evidence and text without loading code until opened', async () => {
   const { target, render, request, unmount } = await renderView();
   try {
     expect(target.innerHTML).not.toContain('not a trusted source');
@@ -174,4 +174,48 @@ it('ignores forged draft messages and removes a failed frame while retaining the
   } finally {
     await unmount();
   }
+});
+
+it('retains long labels, alternatives and sources and fills a long draft only on confirmation', async () => {
+  const saved = {
+    ...view,
+    title: '标题'.repeat(90) + '题尾',
+    text: '长文字'.repeat(4000) + '尾字',
+    sources: Array.from({ length: 101 }, (_, index) => index + 1),
+  };
+  const { target, request, onDraft, unmount } = await renderView(saved);
+  try {
+    expect(target.textContent).toContain('题尾');
+    expect(target.textContent).toContain('尾字');
+    expect(target.textContent).toContain('[101] 出处不可用');
+    request.mockResolvedValueOnce(Response.json({ document: 'x'.repeat(1100000), channel: 'issued' }));
+    const dialog = await open(target);
+    const source = dialog.querySelector('iframe')!.contentWindow;
+    const draft = '追问'.repeat(10000) + '末字';
+    for (const state of ['ready', 'draft']) {
+      await act(async () => {
+        window.dispatchEvent(new MessageEvent('message', {
+          source, origin: 'null', data: { state, channel: 'issued', text: draft },
+        }));
+      });
+    }
+    expect(onDraft).not.toHaveBeenCalled();
+    expect(dialog.textContent).toContain(draft);
+    const button = [...dialog.querySelectorAll('button')].find((item) => item.textContent === '填入草稿')!;
+    await act(async () => button.click());
+    expect(onDraft).toHaveBeenCalledExactlyOnceWith(draft);
+  } finally { await unmount(); }
+});
+
+it('keeps fallback text without choosing between duplicate saved source numbers', async () => {
+  const { target, render, unmount } = await renderView(view, [
+    citations[0], { ...citations[0], bookTitle: '另一本', excerpt: '冲突出处' },
+  ]);
+  try {
+    await render(false);
+    expect(target.textContent).toContain(view.text);
+    expect(target.textContent).toContain('[2] 出处不可用');
+    expect(target.textContent).not.toContain('冲突出处');
+    expect(target.textContent).not.toContain(citations[0].excerpt);
+  } finally { await unmount(); }
 });

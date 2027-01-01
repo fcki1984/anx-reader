@@ -56,7 +56,14 @@ Set<int> usedPassageNumbers(Document answer) {
   if (view is Map) {
     for (final v
         in [view, ...?view['additionalViews'] as List?].whereType<Map>()) {
-      if ((v['available'] == true ||
+      // At save time the tool supplies a validated text-only fallback.
+      // Its public summary has available=false, but still shows its sources.
+      final textOnly = v['text'] is String &&
+          (v['text'] as String).trim().isNotEmpty &&
+          v['title'] is String &&
+          (v['title'] as String).trim().isNotEmpty;
+      if ((textOnly ||
+              v['available'] == true ||
               (v['available'] == null && v['html'] is String)) &&
           v['sources'] is List) {
         ids.addAll((v['sources'] as List).whereType<int>().where(_safeIndex));

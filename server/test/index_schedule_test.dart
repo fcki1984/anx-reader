@@ -69,6 +69,20 @@ void main() {
     return blob.sha256;
   }
 
+  test('a long catch-up scan does not swallow the next daily slot', () async {
+    await add('first', '第一轮');
+    daily.configure(plan());
+    now = DateTime.utc(2026, 12, 31, 18, 59, 59);
+    final prior = daily.check();
+    now = DateTime.utc(2026, 12, 31, 19, 0, 2);
+    await prior;
+    expect(daily.status['nextRunMs'],
+        DateTime.utc(2026, 12, 31, 19).millisecondsSinceEpoch);
+    await daily.check();
+    expect(daily.status['nextRunMs'],
+        DateTime.utc(2027, 1, 1, 19).millisecondsSinceEpoch);
+  });
+
   test('schedule is off by default, cloud-bound, revision checked and durable',
       () async {
     await send('/schedule', auth: {}, code: 401);
@@ -247,7 +261,8 @@ void main() {
     expect(app.fts.getStatus()['pendingBooks'], 0);
   });
 
-  test('an overlapping manual build wins, a missed slot is not run at startup',
+  test(
+      'an overlapping manual build wins, a missed slot resumes incrementally at startup',
       () async {
     await add('lengthy', '山川河流\n' * 5000);
     daily.configure(plan());
@@ -262,7 +277,86 @@ void main() {
     daily = IndexSchedule(app.fts, clock: () => now);
     await daily.check();
     expect(daily.status['nextRunMs'], greaterThan(now.millisecondsSinceEpoch));
+    expect(app.fts.getStatus()['pendingBooks'], 0);
+    expect(daily.status['last']['keywords'], 1);
+    expect(daily.status['last']['state'], 'complete');
+    await daily.check();
+    expect(daily.status['last']['keywords'], 1);
+  });
+
+  test('disabling an active job stops at a book boundary and cancels recovery',
+      () async {
+    for (var n = 0; n < 8; n++) await add('word$n', '山川 $n');
+    daily.configure(plan());
+    now = now.add(const Duration(minutes: 4));
+    final work = daily.check();
+    daily.configure(plan(enabled: false, revision: 1));
+    await work;
+    expect(daily.status['last']['state'], 'interrupted');
+    expect(daily.status.containsKey('nextRunMs'), false);
+    expect(daily.status.containsKey('dueAtMs'), false);
+    final remaining = app.fts.getStatus()['pendingBooks'];
+    expect(remaining, greaterThan(0));
+    now = now.add(const Duration(days: 2));
+    await daily.check();
+    expect(app.fts.getStatus()['pendingBooks'], remaining);
+  });
+
+  test('CLI opens stay manual and failed reservations retry only when due',
+      () async {
+    await add('work', '正文');
+    daily.configure(plan());
+    now = now.add(const Duration(minutes: 4));
+    app.db.db.execute('''
+      CREATE TEMP TRIGGER reject_schedule BEFORE INSERT ON server_meta
+      WHEN NEW.key = 'search_daily_schedule'
+      BEGIN SELECT RAISE(ABORT,'disk full'); END;
+    ''');
+    await daily.check();
+    expect(daily.status['last']['state'], 'failed');
+    expect(daily.status['nextRunMs'], now.millisecondsSinceEpoch + 60000);
+    app.db.db.execute('DROP TRIGGER reject_schedule');
+    await daily.check();
     expect(app.fts.getStatus()['pendingBooks'], 1);
+    daily.stop();
+    daily = IndexSchedule(app.fts, clock: () => now, serving: false);
+    now = now.add(const Duration(days: 3));
+    await daily.check();
+    expect(app.fts.getStatus()['pendingBooks'], 1);
+    daily.start();
+    await daily.check();
+    expect(app.fts.getStatus()['pendingBooks'], 0);
+    expect(daily.status['last']['state'], 'complete');
+  });
+
+  test('after a write failure the next pass only retries missing books',
+      () async {
+    await add('bad', '新的一册');
+    await add('good', '旧的一册');
+    daily.configure(plan());
+    now = now.add(const Duration(minutes: 4));
+    app.db.db.execute('''
+      CREATE TEMP TRIGGER reject_fts BEFORE INSERT ON fts_book_status
+      WHEN NEW.book_key = 'bad'
+      BEGIN SELECT RAISE(ABORT,'disk full'); END;
+    ''');
+    await daily.check();
+    expect(daily.status['last']['state'], 'failed');
+    expect(daily.status['nextRunMs'], now.millisecondsSinceEpoch + 60000);
+    final rows = app.db.db.select('SELECT * FROM fts_current');
+    expect(rows.single['book_key'], 'good');
+    app.db.db.execute('DROP TRIGGER reject_fts');
+    now = now.add(const Duration(minutes: 1));
+    await daily.check();
+    expect(daily.status['last']['state'], 'complete');
+    expect(daily.status['last']['keywords'], 1);
+    expect(app.fts.getStatus()['pendingBooks'], 0);
+    expect(
+        app.db.db
+            .select(
+                "SELECT indexed_at_ms FROM fts_current WHERE book_key='good'")
+            .single['indexed_at_ms'],
+        rows.single['indexed_at_ms']);
   });
 
   test('the timer runs by itself with no HTTP client, then closes cleanly',

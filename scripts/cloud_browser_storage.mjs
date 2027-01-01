@@ -87,8 +87,8 @@ export async function checkStorage({
       await page.getByText(/其中译文缓存/).waitFor();
     };
     const clear = button('清除《One》的译文缓存');
-    const limit = page.getByLabel('全库译文缓存上限');
-    const audio = page.getByLabel('浏览器音频缓存上限');
+    const limit = page.getByLabel('全库译文缓存上限', { exact: true });
+    const audio = page.getByLabel('浏览器音频缓存上限', { exact: true });
     const count = async () => (await report()).translations.count;
     const edits = [];
     page.on('request', (req) => {
@@ -118,6 +118,48 @@ export async function checkStorage({
     assert.deepEqual(edits, []);
     assert.equal(await count(), 3);
     console.log('PASS 320px, two titles, filter, cancel, refresh, no implicit writes');
+    const panel = page.locator('details').filter({ has: limit });
+    const apply = panel.getByRole('button', { name: '应用', exact: true });
+    const custom = async (control) => {
+      await control.selectOption('custom');
+      return panel.getByLabel('自定义' + await control.getAttribute('aria-label'), { exact: true });
+    };
+    const draft = await custom(limit);
+    for (const invalid of ['', ' ', '-1', '1.2', '1e3', '9007199254740992']) {
+      await draft.fill(invalid);
+      assert(await apply.isDisabled());
+    }
+    await draft.fill('0');
+    await draft.blur();
+    await button('刷新用量').click();
+    await wait(() => limit.isEnabled());
+    assert.deepEqual(edits, []);
+    assert.equal(await count(), 3);
+    await draft.fill('50001');
+    await snap('storage-custom');
+    await apply.click();
+    await wait(async () => await limit.inputValue() === '50001' && await limit.isEnabled());
+    const budget = await custom(audio);
+    await budget.fill('4096');
+    await budget.press('Enter');
+    await wait(async () => await audio.inputValue() === '4096');
+    await page.reload();
+    await storage();
+    assert.equal(await limit.inputValue(), '50001');
+    assert.equal(await audio.inputValue(), '4096');
+    await (await custom(audio)).fill('0');
+    page.once('dialog', (d) => d.dismiss());
+    await apply.click();
+    assert.equal(await audio.inputValue(), '4096');
+    await (await custom(limit)).fill('1');
+    await api('PATCH', 'translate/cache', { previous: 50001, limit: 60002 }, headers);
+    page.once('dialog', (d) => d.accept());
+    await apply.click();
+    await page.getByText('操作未确认，请核对最新用量后重试。').waitFor();
+    assert.equal(await limit.inputValue(), '60002');
+    assert.equal(await count(), 3);
+    assert.deepEqual(edits.splice(0), ['PATCH', 'PATCH']);
+    console.log('PASS custom capacities survive reload, unsubmitted zero, invalid input, cancelled audio clear and stale reduction');
     await width(1180);
     page.once('dialog', (d) => d.accept());
     await clear.click();
@@ -136,7 +178,7 @@ export async function checkStorage({
     await wait(async () => (await report()).translations.limit === 1000);
     page.once('dialog', (d) => d.dismiss());
     await audio.selectOption('1');
-    assert.equal(await audio.inputValue(), '8');
+    assert.equal(await audio.inputValue(), '4096');
     page.once('dialog', (d) => d.accept());
     await audio.selectOption('1');
     await page.reload();

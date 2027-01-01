@@ -6,7 +6,7 @@ import { requestJson } from '../api/client';
 import type { CloudBook, ReadingStatistics } from '../api/types';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { formatLocalDateIso } from '../reader/locators';
-import { shelfPercent, shelfStatus } from '../utils/shelf';
+import { lastReadTime, readable, shelfPercent, shelfStatus } from '../utils/shelf';
 import { NotePreview, type NoteExcerpt } from './NotePreview';
 import { formatDuration } from './BookCard';
 
@@ -43,6 +43,20 @@ export function nearCompletion(books: CloudBook[]) {
     .filter((b) => !b.isDeleted && b.readingPercentage >= 0.6 && shelfStatus(b) === '在读')
     .sort((a, b) => b.readingPercentage - a.readingPercentage)
     .slice(0, 5);
+}
+
+export function lastInProgress(books: CloudBook[]) {
+  let recent: CloudBook | undefined;
+  let latest = -Infinity;
+  for (const book of books) {
+    if (!readable(book) || shelfStatus(book) !== '在读') continue;
+    const time = lastReadTime(book);
+    if (time !== null && time > latest) {
+      recent = book;
+      latest = time;
+    }
+  }
+  return recent;
 }
 
 function Trend({ stats, initial }: { stats: ReadingStatistics; initial: number }) {
@@ -144,7 +158,7 @@ export function StatisticsDashboard({
   const [draft, setDraft] = useState<Tile[] | null>(null);
   const notes = stats.totalNotes ?? books.reduce((total, b) => total + b.noteCount, 0);
   const finishing = nearCompletion(books);
-  const recent = books.find((b) => b.hasFile && (b.readingPercentage > 0 || b.lastReadPosition));
+  const recent = lastInProgress(books);
   const daysTotal = stats.activeDays ?? Object.keys(stats.byDate).length;
   function content(tile: Tile): React.ReactNode {
     switch (tile) {
@@ -212,6 +226,7 @@ export function StatisticsDashboard({
       case 'completionProgress':
         return finishing.length ? (
           <>
+            <span className="block text-sm font-normal">在读进度达到 60% 的前 {finishing.length} 本</span>
             平均{' '}
             {((100 * finishing.reduce((sum, b) => sum + b.readingPercentage, 0)) / finishing.length).toFixed(
               1,

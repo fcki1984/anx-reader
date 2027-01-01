@@ -55,7 +55,7 @@ class AnxCloudApp {
     fts = FtsSearchService(db: db, blobStore: blobStore);
     servicesConfig =
         CloudServicesConfigStore(db: db, vault: ServiceVault(dataDir));
-    indexSchedule = IndexSchedule(fts);
+    indexSchedule = IndexSchedule(fts, serving: false, logs: logs);
     eventBus.startKeepalive();
   }
 
@@ -104,6 +104,7 @@ class AnxCloudApp {
   }
 
   Handler buildHandler() {
+    indexSchedule.start();
     final authRoutes =
         AuthRoutes(auth: auth, db: db, trustedProxy: trustedProxy);
     final libraryRoutes = LibraryRoutes(

@@ -6,6 +6,8 @@ import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/services/service_log.dart';
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
+import 'package:sqlite3/sqlite3.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
   late Directory root;
@@ -13,7 +15,13 @@ void main() {
   late Handler handle;
   late Map<String, String> browser;
   const secret = 'private-test-marker';
-  const empty = {'enabled': true, 'limit': 300, 'entries': []};
+  const empty = {
+    'enabled': true,
+    'limit': 300,
+    'total': 0,
+    'sizeBytes': 0,
+    'entries': []
+  };
 
   Future<Map<String, String>> visit({String agent = secret}) async {
     final session =
@@ -65,6 +73,34 @@ void main() {
   Future<Map> toggle(bool enabled) =>
       send(method: 'PATCH', body: {'enabled': enabled});
   Future<Map> clear() => send(method: 'DELETE', body: {'confirm': true});
+
+  test(
+      'live count follows append, disable, clear and an older diagnostics writer',
+      () async {
+    expect((await send())['total'], 0);
+    app.logs.record(LogCategory.service, durationMs: 3);
+    expect((await send())['total'], 1);
+    expect((await toggle(false))['total'], 1);
+    app.logs.record(LogCategory.reading, durationMs: 4);
+    expect((await send())['total'], 1);
+    final old =
+        sqlite3.open(p.join(p.dirname(app.db.dbPath), 'service_log.db'));
+    try {
+      old.execute(
+          'INSERT INTO entries(at_ms,category,status,duration_ms,code) VALUES(0,?,?,5,?)',
+          [secret, secret, secret]);
+      final page = await send();
+      expect(page['total'], 2);
+      expect(jsonEncode(page), isNot(contains(secret)));
+      expect(page['entries'][0]['code'], 'failed');
+    } finally {
+      old.dispose();
+    }
+    expect((await clear())['total'], 0);
+    expect((await toggle(true))['enabled'], isTrue);
+    app.logs.record(LogCategory.backup, durationMs: 5);
+    expect((await send())['total'], 1);
+  });
 
   test('only the current authenticated browser may administer logs', () async {
     final device = await app.auth
@@ -170,13 +206,59 @@ void main() {
     expect((await send(headers: await visit()))['entries'], hasLength(1));
   });
 
-  test('journal is bounded, newest first and does not advance library sync',
+  test(
+      'opening a legacy journal removes its rolling delete trigger without losing entries',
+      () async {
+    app.logs.record(LogCategory.service, durationMs: 800);
+    final path = p.join(p.dirname(app.db.dbPath), 'service_log.db');
+    await app.close();
+    final old = sqlite3.open(path);
+    old.execute('''
+      CREATE TRIGGER trim_entries AFTER INSERT ON entries
+      BEGIN DELETE FROM entries WHERE id<=NEW.id-300; END;
+    ''');
+    old.dispose();
+    start();
+    for (var i = 0; i < 5000; i++) {
+      app.logs.record(LogCategory.ocr, durationMs: i);
+    }
+    final first = await send();
+    expect(first['total'], 5001);
+    var page = first;
+    final ids = <int>{};
+    while (true) {
+      for (final item in page['entries']) {
+        expect(ids.add(item['id']), isTrue);
+      }
+      if (page['nextBefore'] == null) break;
+      page = await send(path: "admin/logs?before=${page['nextBefore']}");
+    }
+    expect(ids.length, 5001);
+    expect(page['entries'].last['durationMs'], 800);
+    final deleting = app.logs.clear();
+    app.logs.record(LogCategory.backup, durationMs: 11);
+    await deleting;
+    final remaining = await send();
+    expect(remaining['entries'].single['category'], 'backup');
+    expect(remaining['total'], 1);
+  });
+
+  test('journal pages retain every entry, newest first, outside library sync',
       () async {
     final sequence = app.db.latestSeq;
     for (var i = 0; i < 310; i++) {
       app.logs.record(LogCategory.model, durationMs: i);
     }
-    final entries = (await send())['entries'] as List;
+    final first = await send();
+    final entries = first['entries'] as List;
+    expect(first['total'], 310);
+    expect(first['sizeBytes'], greaterThan(0));
+    app.logs.record(LogCategory.model, durationMs: 310);
+    final rest = await send(path: "admin/logs?before=${first['nextBefore']}");
+    expect(rest['total'], 311);
+    expect(rest['nextBefore'], isNull);
+    expect((rest['entries'] as List).map((e) => e['durationMs']),
+        List.generate(10, (i) => 9 - i));
     expect(entries, hasLength(300));
     expect(entries.first['durationMs'], 309);
     expect(entries.last['durationMs'], 10);
@@ -184,6 +266,8 @@ void main() {
     expect(app.db.latestSeq, sequence);
     expect(app.db.webRevision, 0);
     expect(await clear(), empty);
+    await send(path: "admin/logs?before=${first['nextBefore']}", expected: 409);
+    await send(path: 'admin/logs?before=oops', expected: 400);
     expect(await send(), empty);
     await app.close();
     start();

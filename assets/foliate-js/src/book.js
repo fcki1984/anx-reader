@@ -1158,6 +1158,7 @@ class Reader {
 
     if (importing) return
 
+    this.view.initialProgress = initialProgress
     this.view.renderer.prepareChapter = this.#prepareChapter
     this.view.addEventListener('load', this.#onLoad.bind(this))
     this.view.addEventListener('reading-focus-close', () => callFlutter('onReadingFocusClosed'))
@@ -2613,7 +2614,7 @@ window.initCodeHighlighting = (theme) => {
 var urlParams = new URLSearchParams(window.location.search)
 var importing = JSON.parse(urlParams.get('importing'))
 var url = JSON.parse(urlParams.get('url'))
-let initialPageAnchor = false
+let initialPageAnchor = false, initialProgress
 var initialCfi = JSON.parse(urlParams.get('initialCfi'))
 var initialTargetText = JSON.parse(urlParams.get('initialTargetText') || 'null')
 var style = JSON.parse(urlParams.get('style'))
@@ -2641,6 +2642,7 @@ async function loadBook() {
     }
     blob = result.file
     initialPageAnchor = !!result.pageAnchor
+    initialProgress = result.initialProgress
     if (result.expectedText) initialTargetText = result.expectedText
     if (result.font?.fontPath?.startsWith('blob:')) {
       style.fontName = result.font.fontName

@@ -297,7 +297,7 @@ class SharedPreferences {
                 RegExp(r'^[a-zA-Z0-9_.-]{1,256}$').hasMatch(value);
       case 'aiCustomSystemPrompt':
       case 'translationRequirements':
-        return value is String && value.length <= 32768;
+        return value is String;
       case 'customCSS':
         return value is String && !_unsafeCss.hasMatch(value);
       case 'pageTurningType':

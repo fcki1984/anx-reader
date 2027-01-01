@@ -5,7 +5,7 @@ import { coverWidth } from '../components/ShelfAppearance';
 import { api, libraryStorageKey } from '../api/client';
 import type { CloudBook } from '../api/types';
 import { embeddedCover } from '../utils/bookCover';
-import { pageLabel } from '../utils/shelf';
+import { importError, nativeBookName, originalDownload, pageLabel } from '../utils/shelf';
 
 const book = {
   bookKey: 'b',
@@ -88,4 +88,26 @@ it('displays the local chapter only for the exact saved position and edition', a
   expect(pageLabel(saved)).toContain('第一章');
   expect(pageLabel({ ...saved, fileSha256: 'v2' })).toBe('');
   expect(pageLabel({ ...saved, lastReadPosition: 'epubcfi(/6/4)' })).toBe('');
+});
+
+it('keeps archive suffixes and the original format when downloading for re-import', () => {
+  const archive = originalDownload({ ...book, filePath: '目录/书.Fb2.ZIP' }, '旧书');
+  expect(archive).toEqual({ fileName: '旧书.fb2.zip', mimeType: 'application/zip' });
+  expect(importError(archive.fileName, 'book')).toBe('');
+  const converted = originalDownload({ ...book, convertedFromTxt: true, filePath: 'book.epub' }, '原书');
+  expect(converted).toEqual({ fileName: '原书.txt', mimeType: 'text/plain' });
+  const md = originalDownload({ ...book, format: 'markdown', filePath: 'book.Markdown' }, '文章');
+  expect(md.fileName).toBe('文章.markdown');
+  expect(nativeBookName(md.fileName)).toBe('文章.md');
+});
+
+it('prepares only the exported copy name for the existing mobile and desktop save dialog', () => {
+  expect(nativeBookName('卷一/卷二\\正文\n.epub')).toBe('卷一_卷二_正文_.epub');
+  for (const title of ['长书名'.repeat(90), 'x'.repeat(300), '📘'.repeat(300)]) {
+    const name = nativeBookName(title + '.fb2.zip');
+    expect(name).toMatch(/\.fb2\.zip$/);
+    expect(name.length).toBeLessThanOrEqual(240);
+    expect(new TextEncoder().encode(name).length).toBeLessThanOrEqual(255);
+    expect(new TextDecoder().decode(new TextEncoder().encode(name))).toBe(name);
+  }
 });

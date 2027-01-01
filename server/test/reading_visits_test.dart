@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_cloud_server/server.dart';
+import 'package:anx_cloud_server/storage/library_backup.dart';
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
@@ -578,6 +579,67 @@ void main() {
             .record
             .readerNote,
         'mock answer');
+  });
+
+  test('large multi-device durations stay exact through edits, statistics, clear and undo',
+      () async {
+    const day = '2026-03-01';
+    const large = 4294967301;
+    for (final invalid in [0, -1, 0.5, '30', 9007199254740992]) {
+      await call('POST', '$path/reading-time', web,
+          {'deltaSeconds': invalid, 'date': day}, status: 400);
+    }
+    await call('PATCH', '/api/reading-time', web,
+        {'bookKey': key, 'date': day, 'seconds': 9007199254740992},
+        status: 400);
+    for (final device in [phone, desktop]) {
+      await call('POST', '$path/reading-time', device,
+          {'deltaSeconds': 86401, 'date': day});
+    }
+    final edited = await call('PATCH', '/api/reading-time', web, {
+      'bookKey': key,
+      'date': day,
+      'seconds': large,
+      'observedSeq': app.db.latestSeq,
+    });
+    expect(edited['seconds'], large);
+    expect(edited['totalReadingSeconds'], large);
+    final removed = await call('POST', '/api/reading-time/period', web, {
+      'bookKey': key,
+      'from': day,
+      'to': day,
+      'expectedSeconds': large,
+    });
+    expect(removed['removed'], {day: large});
+    await call('POST', '$path/reading-time', phone,
+        {'deltaSeconds': 7, 'date': day});
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final restored = await call('POST', '/api/reading-time/period', web, {
+        'bookKey': key,
+        'seq': removed['seq'],
+        'undo': removed['removed'],
+      });
+      expect(restored['totalReadingSeconds'], large + 7);
+    }
+    final stats = await call('GET', '/api/statistics', web, null);
+    expect(stats['totalSeconds'], large + 7);
+    expect(stats['byDate'][day], large + 7);
+    expect(stats['byBook'][key], large + 7);
+    expect(stats['entries'].single['seconds'], large + 7);
+    final row = await call('GET', path, web, null);
+    expect(row['totalReadingSeconds'], large + 7);
+
+    final temp = Directory.systemTemp.createTempSync('anx-time-restore-');
+    addTearDown(() => temp.delete(recursive: true));
+    final snapshot = '${temp.path}/snapshot';
+    final target = '${temp.path}/restored';
+    await LibraryBackup.create(app.db, snapshot);
+    await LibraryBackup.restore(snapshot, target);
+    final restored = AnxCloudApp(dataDir: target);
+    addTearDown(restored.close);
+    expect(restored.db.generation, isNot(app.db.generation));
+    expect(restored.db.bookReadingTotals({key})[key], large + 7);
+    expect(restored.db.getReadingStatistics()['byDate'][day], large + 7);
   });
 
   test('manual edits, clears and replay return totals for the affected book',

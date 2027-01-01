@@ -206,7 +206,12 @@ export async function checkParallelPdf({ page, ready, click, shot, notes, writes
   const paper = await pageOf(main, 8).boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height * .6);
   await page.mouse.wheel(0, -Math.round(paper.height + 20));
-  await delay(1200);
+  // Wait for the browser to dispatch its wheel events and for the
+  // newly visible PDF.js page to paint before the saved location arrives.
+  const started = Date.now();
+  while (writes.length === before && Date.now() - started < 8000) await delay(50);
+  console.log(width, 'scroll confirmation ms', Date.now() - started);
+  await delay(800);
   assert.equal(await readingLine(), '7', 'deliberate scrolling still reaches another page');
   assert.equal(books[2].lastReadPosition, 'epubcfi(/6/14)');
   assert.equal(writes.length, before + 1);

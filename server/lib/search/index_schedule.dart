@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 
+import '../services/daily_retry.dart';
+import '../services/service_log.dart';
 import 'fts_service.dart';
 import 'semantic_index.dart';
 
 /// One optional daily pass per cloud library. A closed browser, a different
 /// host timezone or opening a second tab must not change its execution time.
 class IndexSchedule {
-  IndexSchedule(this.fts, {DateTime Function()? clock})
+  IndexSchedule(this.fts,
+      {DateTime Function()? clock, bool serving = true, this.logs})
       : _clock = clock ?? DateTime.now {
     final raw = fts.db.getMeta(_key);
     if (raw.isNotEmpty) {
@@ -19,21 +22,34 @@ class IndexSchedule {
       _mode = settings['mode'];
       _next = settings['nextRunMs'];
       _last = settings['last'];
+      _due = settings['dueAtMs'];
+      _failures = settings['failures'] ?? 0;
     }
-    // A stopped host should not start building at an unexpected hour. A task
-    // interrupted by restart can be resumed manually or at the next slot.
-    if (_enabled && (_next ?? 0) <= _now) _next = _nextAfter(_now);
-    if (_last?['state'] == 'running') _last!['state'] = 'interrupted';
+    if (_last?['state'] == 'running') {
+      _last!['state'] = 'interrupted';
+      if (_enabled) _next = _due ?? _now;
+    }
+    if (serving) start();
+  }
+
+  // Opening a library for a CLI backup or verification is not a request
+  // to run its background jobs. Only the serving process enables the timer.
+  bool _serving = false;
+  void start() {
+    if (_serving || _closed) return;
+    _serving = true;
     _arm();
   }
 
   static const _key = 'search_daily_schedule';
   final FtsSearchService fts;
+  final ServiceLog? logs;
   final DateTime Function() _clock;
   int _revision = 0, _offset = 0;
   bool _enabled = false, _closed = false;
   String _time = '03:00', _mode = 'keywords';
-  int? _next;
+  int? _next, _due;
+  int _failures = 0;
   Timer? _timer;
   Map<String, dynamic>? _last;
   Future<void>? _task;
@@ -47,6 +63,8 @@ class IndexSchedule {
         'utcOffsetMinutes': _offset,
         if (_next != null) 'nextRunMs': _next,
         if (_last != null) 'last': _last,
+        if (_due != null) 'dueAtMs': _due,
+        if (_failures != 0) 'failures': _failures,
       };
 
   int _nextAfter(int now) {
@@ -81,7 +99,21 @@ class IndexSchedule {
     if (revision != _revision || _closed) {
       throw const SemanticUnavailable('定时索引设置已变化，请刷新后再试。');
     }
-    final old = (_revision, _enabled, _time, _offset, _mode, _next);
+    final old = (
+      _revision,
+      _enabled,
+      _time,
+      _offset,
+      _mode,
+      _next,
+      _due,
+      _failures,
+      _last
+    );
+    if (_last?['state'] == 'running')
+      _last = {...?_last, 'state': 'interrupted'};
+    _due = null;
+    _failures = 0;
     _revision++;
     _enabled = enabled;
     _time = time;
@@ -97,6 +129,9 @@ class IndexSchedule {
       _offset = old.$4;
       _mode = old.$5;
       _next = old.$6;
+      _due = old.$7;
+      _failures = old.$8;
+      _last = old.$9;
       rethrow;
     }
     _arm();
@@ -105,45 +140,75 @@ class IndexSchedule {
 
   void _arm() {
     _timer?.cancel();
-    if (_closed || !_enabled || _next == null) return;
+    if (!_serving || _closed || _task != null || !_enabled || _next == null)
+      return;
     _timer = Timer(Duration(milliseconds: _next! - _now), check);
   }
 
-  // Reserve the next day before starting work. A second tick must not repeat
-  // a partially completed run. No delayed work is enqueued behind a manual job.
   Future<void> check() async {
-    if (_closed || !_enabled || _next == null) return;
-    final now = _now;
-    if (now < _next!) {
+    if (!_serving || _closed || !_enabled || _next == null || _task != null)
+      return;
+    if (_now < _next!) {
       _arm();
       return;
     }
-    _next = _nextAfter(now);
-    _arm();
-    if (_task != null) {
-      // The active task commits the next time together with its result.
-      return;
+    _timer?.cancel();
+    final revision = _revision;
+    final watch = Stopwatch()..start();
+    final slot = _nextAfter(_now) - Duration.millisecondsPerDay;
+    if (_due == null || _due! < slot) {
+      _due = slot;
+      _failures = 0;
     }
-    _last = {'atMs': now, 'mode': _mode, 'state': 'running'};
+    final last = _last = <String, dynamic>{
+      'atMs': _now,
+      'mode': _mode,
+      'state': 'running'
+    };
     try {
+      // Keep the due time durable until this incremental scan finishes.
+      // Current books are skipped when the host resumes an interrupted run.
       _save();
-      await (_task = _run(_mode, _revision));
+      await (_task = _run(_mode, revision));
     } catch (_) {
-      _last!['state'] = 'failed';
+      last['state'] = 'failed';
     } finally {
       _task = null;
-      if (!_closed) {
+      if (!_closed && revision == _revision) {
+        final state = last['state'];
+        // Do not skip a regular slot crossed by an overdue increment.
+        final now = _now, next = slot + Duration.millisecondsPerDay;
+        if (state == 'busy' || state == 'failed') {
+          if (state == 'failed') _failures++;
+          _next = retryAt(now, next, state == 'busy' ? 0 : _failures);
+        } else {
+          _next = next;
+          _due = null;
+          _failures = 0;
+        }
         try {
           _save();
         } catch (_) {
-          _last!['state'] = 'failed';
+          last['state'] = 'failed';
+          _due ??= last['atMs'];
+          if (state != 'failed') _failures++;
+          _next = retryAt(now, next, _failures);
         }
+        if (state != 'busy')
+          logs?.record(LogCategory.search,
+              durationMs: watch.elapsedMilliseconds,
+              cancelled: state == 'interrupted',
+              code: last['state'] == 'complete' || state == 'interrupted'
+                  ? null
+                  : 'failed');
       }
+      _arm();
     }
   }
 
   Future<void> _run(String mode, int revision) async {
     final last = _last!;
+    bool active() => !_closed && revision == _revision;
     final semantic = fts.semantics;
     final model = semantic.selected;
     if (fts.building || semantic.running) {
@@ -151,15 +216,23 @@ class IndexSchedule {
       return;
     }
     if (mode != 'semantic') {
-      final report = await fts.reindexLibrary();
+      final report = await fts.reindexLibrary(active: active);
+      if (!active()) return;
       last['keywords'] = report['booksWithText'];
-      if (report['indexError'] == true ||
-          (report['incompleteBooks'] ?? 0) > 0 ||
+      if (report['indexError'] == true) {
+        last['state'] = 'failed';
+        return;
+      }
+      if ((report['incompleteBooks'] ?? 0) > 0 ||
           report['booksProcessed'] != report['booksWithText'] ||
           (report['pendingBooks'] ?? 0) > 0) last['keywordError'] = true;
     }
     if (mode != 'keywords') {
       if (_closed || revision != _revision) {
+        last['state'] = 'interrupted';
+        return;
+      }
+      if (semantic.paused) {
         last['state'] = 'interrupted';
         return;
       }
@@ -180,9 +253,19 @@ class IndexSchedule {
       final pending = semantic.pending(model);
       last['semantic'] = 0;
       if (pending.isNotEmpty) {
-        await semantic.change('build', model.key, selection: pending);
+        try {
+          await semantic.change('build', model.key,
+              selection: pending, active: () => active() && !semantic.paused);
+        } on SemanticUnavailable {
+          last['state'] = semantic.running || fts.building
+              ? 'busy'
+              : semantic.paused || semantic.selected != model
+                  ? 'interrupted'
+                  : 'failed';
+          return;
+        }
         await semantic.idle;
-        if (_closed) return;
+        if (!active()) return;
         final count = semantic.countReady(model, pending);
         last['semantic'] = count;
         if (semantic.paused) {
@@ -190,7 +273,13 @@ class IndexSchedule {
           return;
         }
         if (semantic.hasErrors || count < pending.length) {
-          last['state'] = 'partial';
+          // Only transient failures remain eligible for another attempt.
+          // Empty or unreadable originals and fixed extraction gaps do not.
+          final remaining = semantic.pending(model);
+          last['state'] = semantic.buildInterrupted ||
+                  pending.keys.any(remaining.containsKey)
+              ? 'failed'
+              : 'partial';
           return;
         }
       }

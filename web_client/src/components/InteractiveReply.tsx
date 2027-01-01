@@ -1,11 +1,11 @@
 import { useMemo, useRef, useState } from 'react';
 import type { AiChatMessage, AiCitation } from '../api/types';
 import { ReadingMarkdown } from './ReadingMarkdown';
-import { cardExport, citationNumbers, replyBlocks, type Item, type ListBlock } from './replyBlocks';
+import { cardExport, citationIndex, citationNumbers, replyBlocks, type Item, type ListBlock } from './replyBlocks';
 import { useTurnBlock } from './turnBlocks';
 
 type Controls = { onPick?: (text: string) => void; onCite: (citation: AiCitation) => void };
-type Sources = { citations?: AiCitation[]; onCite: Controls['onCite'] };
+type Sources = { citations: ReturnType<typeof citationIndex>; onCite: Controls['onCite'] };
 const action =
   'min-h-10 rounded-full border border-[var(--anx-outline-variant)] px-3 py-2 text-sm enabled:cursor-pointer disabled:opacity-45 enabled:hover:bg-black/5';
 const actions = 'mt-2 flex flex-wrap items-center gap-2';
@@ -21,6 +21,7 @@ export function InteractiveReply({
     () => (interactive ? replyBlocks(message.content) : []),
     [interactive, message.content],
   );
+  const citations = useMemo(() => citationIndex(message.citations), [message.citations]);
   if (!interactive) return <ReadingMarkdown text={message.content} book={book} />;
   return blocks.map((block, i) => {
     if (block.kind === 'markdown') return <ReadingMarkdown key={i} text={block.text} book={book} />;
@@ -36,7 +37,7 @@ export function InteractiveReply({
         block={block}
         onPick={onPick}
         onCite={onCite}
-        citations={message.citations}
+        citations={citations}
       />
     );
   });
@@ -67,7 +68,7 @@ function Links({ text, citations, onCite, compare }: Sources & { text: string; c
   return (
     <div className="flex flex-wrap gap-2">
       {ids.map((id) => {
-        const source = citations?.find((c) => c.index === id);
+        const source = citations.get(id);
         return source ? (
           <button
             type="button"
@@ -135,7 +136,7 @@ function List({
     <>
       {items.map(({ text }, i) => {
         const ids = citationNumbers(text);
-        const single = ids.length === 1 && sources.citations?.find((c) => c.index === ids[0]);
+        const single = ids.length === 1 && sources.citations.get(ids[0]);
         return (
           <div key={i} className="border-t border-[var(--anx-outline-variant)] pt-2">
             {kind === 'pick' ? (
@@ -289,7 +290,7 @@ function MapView({
         const closed = closedNodes.has(i);
         hidden = closed ? depth : Infinity;
         return (
-          <div key={i} style={{ paddingInlineStart: depth * 12 }}>
+          <div key={i} style={{ paddingInlineStart: 'min(' + depth * 12 + 'px, 40%)' }}>
             {branch ? (
               <button
                 type="button"
@@ -351,24 +352,33 @@ function MapView({
   );
 }
 
-// A maximum of 64 nodes and six child levels are accepted by the parser.
+// Fold the preorder outline once. A large flat map must not scan and copy
+// the remaining list for every sibling.
+type MapNode = { title: string; children: MapNode[] };
+
 function Tree({ title, items }: { title: string; items: Item[] }) {
-  const depth = items[0]?.depth;
+  const root: MapNode = { title, children: [] };
+  const parents = [root];
+  for (const item of items) {
+    const node: MapNode = { title: item.text, children: [] };
+    parents[item.depth].children.push(node);
+    parents[item.depth + 1] = node;
+  }
+  return <Branch node={root} />;
+}
+
+function Branch({ node }: { node: MapNode }) {
   return (
     <div className="flex w-max items-center">
-      <span className="max-w-60 rounded-lg border bg-[var(--anx-surface-container)] p-3">{title}</span>
-      {items.length > 0 && (
+      <span className="max-w-60 rounded-lg border bg-[var(--anx-surface-container)] p-3">{node.title}</span>
+      {node.children.length > 0 && (
         <div className="flex flex-col border-l">
-          {items.map((item, i) => {
-            if (item.depth !== depth) return null;
-            const next = items.findIndex((other, j) => j > i && other.depth === depth);
-            return (
-              <div key={i} className="flex items-center py-1">
-                <span className="w-5 border-t" />
-                <Tree title={item.text} items={items.slice(i + 1, next < 0 ? undefined : next)} />
-              </div>
-            );
-          })}
+          {node.children.map((child, i) => (
+            <div key={i} className="flex items-center py-1">
+              <span className="w-5 border-t" />
+              <Branch node={child} />
+            </div>
+          ))}
         </div>
       )}
     </div>

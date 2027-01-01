@@ -21,22 +21,29 @@ import 'pdf_fixture.dart' show pdfFixture;
 // Exercise the real database, extractor, scheduling, ranking and edition
 // checks even on hosts without ONNX. Identical scores force ties across pages.
 class _UnitEncoder extends LocalSemantic {
+  bool failNext = false;
   _UnitEncoder() : super(model: 'bge', directory: '', script: '');
   @override
   Future<List<Uint8List>> encode(List<String> texts,
-          {bool query = false, Future<void>? abort}) async =>
-      [
-        for (final text in texts)
-          (Float32List(512)..[0] = text == '负例' ? -1 : 1).buffer.asUint8List()
-      ];
+      {bool query = false, Future<void>? abort}) async {
+    if (failNext) {
+      failNext = false;
+      throw const FormatException('simulated invalid vector');
+    }
+    return [
+      for (final text in texts)
+        (Float32List(512)..[0] = text == '负例' ? -1 : 1).buffer.asUint8List()
+    ];
+  }
 }
 
 class _UnitFiles extends ModelFiles {
   _UnitFiles(super.dataDir);
+  final encoder = _UnitEncoder();
   @override
   Future<bool> available(SemanticModel model) async => true;
   @override
-  LocalSemantic worker(SemanticModel model) => _UnitEncoder();
+  LocalSemantic worker(SemanticModel model) => encoder;
 }
 
 class _UnitIndex extends SemanticIndex {
@@ -88,6 +95,17 @@ void main() {
     await index.change('build', modelKey, book: key);
     await index.idle;
   }
+
+  test('FB2 ZIP illustrations larger than 128 MiB do not enter semantic passages', () async {
+    final path = Platform.environment['ANX_TEST_FB2'];
+    await add('large', 'fb2.zip', await File('$path/Voyage-next.fb2.zip').readAsBytes());
+    await build();
+    expect(index.bookStates(model)['large']!.state, 'current');
+    final matches = await index.searchPage('深层定位', modelKey, book: 'large');
+    expect(matches.hits.single.text, contains('深层定位乙'));
+    expect(matches.hits.single.text, isNot(contains('not-in-index')));
+    expect(matches.hits.single.sectionIndex, 0);
+  }, skip: Platform.environment['ANX_TEST_FB2'] == null ? 'Requires large FB2 fixtures' : false);
 
   test(
       'long plain text and FB2 keep searchable semantic tails beyond 2.5 million characters',
@@ -174,6 +192,34 @@ void main() {
     expect(preview['quote'], hit.text);
     expect(preview['occurrence'], 0);
     expect(preview['totalOccurrences'], 1);
+  });
+
+  test(
+      'a transient invalid vector is retried while permanent source gaps stay visible',
+      () async {
+    var now = DateTime.utc(2027, 1, 1, 1);
+    final schedule = IndexSchedule(fts, clock: () => now);
+    addTearDown(schedule.stop);
+    await add('book', 'txt', utf8.encode('暂时中断的向量'));
+    await add('empty', 'txt', utf8.encode('   '));
+    schedule.configure({
+      'revision': 0,
+      'mode': 'semantic',
+      'enabled': true,
+      'time': '03:00',
+      'utcOffsetMinutes': 0
+    });
+    (index.files as _UnitFiles).encoder.failNext = true;
+    now = DateTime.utc(2027, 1, 1, 3);
+    await schedule.check();
+    expect(schedule.status['last']['state'], 'failed');
+    expect(schedule.status['nextRunMs'],
+        now.add(const Duration(minutes: 1)).millisecondsSinceEpoch);
+    now = now.add(const Duration(minutes: 1));
+    await schedule.check();
+    expect(index.bookStates(model)['book']!.state, 'current');
+    expect(index.bookStates(model)['empty']!.state, 'empty');
+    expect(schedule.status.containsKey('dueAtMs'), isFalse);
   });
 
   test('a hard split is distinct from a paragraph and preserves UTF-16', () {

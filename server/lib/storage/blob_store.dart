@@ -71,6 +71,20 @@ class BlobStore {
     }
   }
 
+  // A converted TXT has two independent files. Reinstall only the registered
+  // source if lost or damaged, without regenerating the EPUB or its anchors.
+  Future<bool> restoreTextSource(File staged, String relPath, String digest) {
+    if (relPath != _buildRelPath('source', digest, '.txt')) {
+      throw const FileSystemException('Unexpected text source location');
+    }
+    return _installIfNeeded(relPath, digest, (target) async {
+      if ((await sha256.bind(staged.openRead()).first).toString() != digest) {
+        throw const FormatException('Different edition');
+      }
+      await staged.rename(target.path);
+    });
+  }
+
   void cleanupOrphanTempFiles() {
     final dir = Directory(tmpRoot);
     if (!dir.existsSync()) return;

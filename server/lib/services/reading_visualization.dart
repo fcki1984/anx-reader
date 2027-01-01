@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 import '../db/cloud_database.dart';
 import '../routes/api_helpers.dart';
 import 'model_transport.dart';
+import 'search_permissions.dart';
 
 const _name = 'render_visualization';
 
@@ -38,21 +39,25 @@ final _webSchema = {
   ...VisualizationInput.schema,
   'properties': {
     ..._fields,
+    'title': {'type': 'string', 'description': 'Title of this view'},
+    'text': {
+      'type': 'string',
+      'description': 'Standalone plain text answer. No markup.'
+    },
     'sources': {
       ..._fields['sources'],
       'items': {'type': 'integer', 'minimum': 1},
-      'maxItems': 64,
     },
     'html': {
       ..._fields['html'],
-      'description': "${_fields['html']['description']}. $_htmlGuide",
+      'description': 'Complete local view. $_htmlGuide',
     },
   },
 };
 
 // Recheck every non-HTML field before keeping a text-only alternative.
 Json _textOnly(Json input) {
-  VisualizationInput.validate({...input, 'html': '<p></p>'});
+  VisualizationInput.validate({...input, 'html': '<p></p>'}, web: true);
   return {...input}..remove('html');
 }
 
@@ -62,13 +67,13 @@ Json _textOnly(Json input) {
 ReaderTool visualizationTool(void Function(Json) accept) {
   final views = <Json>[];
   return ReaderTool.structured(_webGuide, _webSchema, (input) async {
-    if (VisualizationInput.textFromInput(input) == null) {
+    if (VisualizationInput.textFromInput(input, web: true) == null) {
       throw const ToolInputError(
-          'Supply a standalone plain text answer in text (1 to 4096 characters).');
+          'Supply a standalone plain text answer in text.');
     }
     Json view;
     try {
-      VisualizationInput.validateMarkup(input);
+      VisualizationInput.validateMarkup(input, web: true);
       view = input;
     } on FormatException {
       view = _textOnly(input);
@@ -87,14 +92,14 @@ ReaderTool visualizationTool(void Function(Json) accept) {
       'viewIndex': index,
       if (!rendered)
         'fallback':
-            'Only the plain text alternative was saved. You can correct the local HTML and call again. Use an inline script with addEventListener, no external scripts, modules or inline event attributes, and keep the HTML within 256 KiB.',
+            'Only the plain text alternative was saved. You can correct the local HTML and call again. Use an inline script with addEventListener, no external scripts, modules or inline event attributes.',
     };
   });
 }
 
 /// Only the native reasoning envelope can contain a historical tool receipt.
 /// Never interpret tool-like markup in the visible answer as authorization.
-Json? _historical(Map message) {
+List<Json?> _historical(Map message) {
   final raw = message['reasoningContent'];
   final content = message['content'];
   final reasoning = raw is String && raw.isNotEmpty
@@ -102,20 +107,38 @@ Json? _historical(Map message) {
       : content is String && content.contains('<think>')
           ? splitReasoningEnvelope(content).reasoningContent
           : '';
-  if (!reasoning.contains(_name)) return null;
-  for (final step in parseReasoningContent(reasoning).toolSteps.reversed) {
-    if (step.name != _name || step.status != 'success') continue;
+  if (!reasoning.contains(_name)) return const [];
+  final views = <Json?>[];
+  for (final step in parseReasoningContent(reasoning).toolSteps) {
+    if (step.name != _name || step.status == 'pending') continue;
     try {
-      if (jsonDecode(step.output ?? '')
-          case {'name': _name, 'status': 'ok', 'data': {'accepted': true}}) {
-        final input = jsonDecode(step.input ?? '');
-        if (input is Json) return input;
+      final input = jsonDecode(step.input ?? '');
+      if (input is! Json) continue;
+      if (step.status == 'success') {
+        if (jsonDecode(step.output ?? '')
+            case {'name': _name, 'status': 'ok', 'data': {'accepted': true}}) {
+          // A legacy receipt authorizes only what that native reader could
+          // open. Never promote a rejected or malformed source to a Web view.
+          try {
+            VisualizationInput.validate(input);
+            views.add(input);
+            continue;
+          } on FormatException {
+            // Recover only the separately supplied text below.
+          }
+        } else {
+          continue;
+        }
+      } else if (step.status != 'failed') {
+        continue;
       }
+      final text = VisualizationInput.textFromInput(input, web: true);
+      if (text != null) views.add({'title': '交互视图', 'text': text});
     } on FormatException {
-      // Keep reading older receipts if the newest one was damaged.
+      // A damaged receipt cannot grant access to executable markup.
     }
   }
-  return null;
+  return views;
 }
 
 List<Json?> _views(Json data, int position) {
@@ -137,7 +160,7 @@ List<Json?> _views(Json data, int position) {
       for (final item in more) item is Json ? item : null,
     ];
   }
-  return [_historical(message)];
+  return _historical(message);
 }
 
 /// The session list carries plain strings only. Keep the original indices
@@ -162,14 +185,14 @@ Json? visualizationSummary(Json data, int position) {
 
 Json? _summary(Json? input) {
   if (input == null) return null;
-  final text = VisualizationInput.textFromInput(input);
+  final text = VisualizationInput.textFromInput(input, web: true);
   try {
-    VisualizationInput.validate(input);
-    final fallback =
-        text ?? VisualizationInput.legacyText(input['html'] as String);
+    VisualizationInput.validate(input, web: true);
+    final fallback = text ??
+        VisualizationInput.legacyText(input['html'] as String, web: true);
     return {
       'title': input['title'],
-      'text': fallback.length > 4096 ? fallback.substring(0, 4096) : fallback,
+      'text': fallback,
       'available': true,
       if (input['sources'] != null) 'sources': input['sources'],
     };
@@ -212,6 +235,19 @@ class ReadingVisualizationRoutes {
         [id, rev]);
     if (rows.isEmpty)
       return jsonError(409, 'conversation_changed', '会话已更新，请刷新后再试。');
+    // The conversation revision does not change when a different browser
+    // revokes a tool. Match the grants used by the reader at open time too.
+    final access = SearchPermissions(db,
+        session: id,
+        webVisit: requirePrincipal(request).viaCookie,
+        books: false,
+        notes: false,
+        webEndpoint: null,
+        additionalTools: const [_name]);
+    if (!access.current()) {
+      return jsonError(
+          403, 'permission_changed', '交互展示未启用，请查看文字回复或核对本对话的工具设置。');
+    }
     try {
       final data = jsonDecode(rows.single['payload_json'] as String);
       if (data is! Json || data['id'] != id) throw const FormatException();
@@ -219,7 +255,7 @@ class ReadingVisualizationRoutes {
       if (index >= views.length) throw const FormatException();
       final input = views[index];
       if (input == null) throw const FormatException();
-      VisualizationInput.validate(input);
+      VisualizationInput.validateMarkup(input, web: true);
       final channel = const Uuid().v4();
       return jsonOk({
         'channel': channel,

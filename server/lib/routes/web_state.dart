@@ -286,6 +286,11 @@ bool _cursor(String key) =>
 
 String? _session(String key, String? value) {
   const bad = FormatException('Unknown Web setting');
+  if (key == 'speech.cacheMiB' && value != null) {
+    final limit = int.tryParse(value);
+    if (limit == null || limit < 0 || limit > 9007199254740991 ||
+        !RegExp(r'^\d+$').hasMatch(value)) throw bad;
+  }
   if (_keys.contains(key)) return null;
   for (final prefix in _prefixes) {
     if (key.startsWith(prefix) && key.length > prefix.length) return null;

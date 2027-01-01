@@ -529,16 +529,17 @@ function EpubReaderView({
     recovery !== 'start' && book.lastReadPosition
       ? { cfi: book.lastReadPosition, percentage: book.readingPercentage } : null,
   );
-  const lastSavedCfiRef = useRef(book.lastReadPosition);
+  const lastSavedPosition = useRef(readingPosition.current);
   const restoring = useRef(false);
   const progressTimerRef = useRef<number | null>(null);
 
   const flushProgress = useCallback(
     () => {
       const loc = readingPosition.current;
-      if (restoring.current || !bookKey ||
-          !loc?.cfi || loc.cfi === lastSavedCfiRef.current) return;
-      lastSavedCfiRef.current = loc.cfi;
+      const saved = lastSavedPosition.current;
+      if (restoring.current || !bookKey || !loc?.cfi ||
+          (loc.cfi === saved?.cfi && (loc.percentage === 1) === (saved.percentage === 1))) return;
+      lastSavedPosition.current = loc;
       void api
         .updateProgress(bookKey, {
           fileSha256,
@@ -547,7 +548,7 @@ function EpubReaderView({
           chapterTitle: loc.chapterTitle,
         })
         .catch(() => {
-          if (lastSavedCfiRef.current === loc.cfi) lastSavedCfiRef.current = '';
+          if (lastSavedPosition.current === loc) lastSavedPosition.current = null;
         });
     },
     [bookKey, fileSha256],
@@ -571,7 +572,7 @@ function EpubReaderView({
       const target = await bridgeRef.current?.goToCfi(position.cfi, true);
       if (!target) throw Error();
       readingPosition.current = position;
-      lastSavedCfiRef.current = position.cfi;
+      lastSavedPosition.current = position;
     } catch {
       setNotice('无法定位其他设备的进度。');
       return;
@@ -661,7 +662,9 @@ function EpubReaderView({
     const bridge = new FoliateBridge(() => iframeRef.current?.contentWindow ?? null, frameToken, {
       ...nav.events,
       onOpenBookFile: async () => {
-        const result = await opening.take(book, () => openingFont.current);
+        const opened = await opening.take(book, () => openingFont.current);
+        const result = opened.file
+          ? { ...opened, initialProgress: readingPosition.current?.percentage ?? 0 } : opened;
         const passage = exit.passage;
         // Verify a quoted range before accepting it. Keep the text out of
         // request URLs and leave point bookmarks on their locator-only path.

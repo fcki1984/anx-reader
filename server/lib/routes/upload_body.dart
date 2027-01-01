@@ -7,8 +7,9 @@ import 'package:shelf/shelf.dart';
 
 import 'api_helpers.dart';
 
-const maxUploadBytes = 2 << 30;
-const maxTextUploadBytes = 32 << 20;
+// Upload receipts, lengths and range offsets must round-trip exactly through
+// JSON numbers in both the Web client and older browser sessions.
+const maxUploadBytes = (1 << 53) - 1;
 
 class UploadFailure implements Exception {
   const UploadFailure(this.status, this.code, this.message);
@@ -17,8 +18,12 @@ class UploadFailure implements Exception {
   Response response() => jsonError(status, code, message);
 }
 
-const _tooLarge = UploadFailure(
-    413, 'file_too_large', 'Maximum request is 2 GiB, TXT 32 MiB.');
+const uploadSizeUnrepresentable = UploadFailure(
+    413,
+    'upload_size_unrepresentable',
+    'File size exceeds the exact integer range of the upload protocol.');
+const _lengthExceeded = UploadFailure(413, 'upload_length_exceeded',
+    'Upload exceeds the declared length for this request.');
 const _badSize = UploadFailure(
     400, 'invalid_size', 'Incomplete file or incorrect upload length.');
 
@@ -36,13 +41,13 @@ int? uploadSize(String? value, int limit) {
   if (value == null) return null;
   if (!RegExp(r'^\d+$').hasMatch(value)) throw _badSize;
   final size = int.tryParse(value);
-  if (size == null || size < 0) throw _badSize;
-  if (size > limit) throw _tooLarge;
+  if (size == null || size > maxUploadBytes) throw uploadSizeUnrepresentable;
+  if (size > limit) throw _lengthExceeded;
   return size;
 }
 
-/// Match the reverse proxy's complete request limit. A proxy may drop
-/// Content-Length and stream a chunked body, so also check the bytes consumed.
+/// Count delivered bytes as well. A reverse proxy may drop Content-Length
+/// and forward the request using chunked transfer encoding.
 Stream<List<int>> uploadBody(Request request,
     {int limit = maxUploadBytes, bool multipart = false}) {
   final declared = uploadSize(request.headers['content-length'], limit);
@@ -62,7 +67,8 @@ Stream<List<int>> checkedUpload(Stream<List<int>> input,
     // Allow a normal overrun to finish so Shelf can reply 413. Never store
     // excess bytes or keep consuming a stream arbitrarily far over the limit.
     if (count > limit) {
-      if (count - limit > 1 << 20) throw _tooLarge;
+      if (count > maxUploadBytes) throw uploadSizeUnrepresentable;
+      if (count - limit > 1 << 20) throw _lengthExceeded;
       continue;
     }
     if (expected != null && count > expected) throw _badSize;
@@ -77,7 +83,7 @@ Stream<List<int>> checkedUpload(Stream<List<int>> input,
               : chunk.sublist(start, end);
     }
   }
-  if (count > limit) throw _tooLarge;
+  if (count > limit) throw _lengthExceeded;
   if (expected != null && count != expected) throw _badSize;
   if (count == 0) throw const UploadFailure(400, 'invalid_book', 'Empty file.');
 }

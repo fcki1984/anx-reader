@@ -22,19 +22,28 @@ export function readable(book: CloudBook) {
   );
 }
 
-// Keep the finish line identical to providers/book_list.dart, including the
-// last page of a comic and a percentage that would round up to 98 too soon.
+// A visit can update lastReadAtIso without moving the reader. Classify by
+// the saved position and actual progress, never a rounded display value.
 export function shelfStatus(book: CloudBook) {
-  if (book.format === 'cbz') {
+  const started = book.readingPercentage > 0;
+  if (book.format.toLowerCase() === 'cbz') {
     const { page, total } = parseComicProgress(book.lastReadPosition);
-    return !total ? '未读' : page === total && book.readingPercentage >= 1 ? '已读完' : '在读';
+    if (total && page === total && book.readingPercentage >= 1) return '已读完';
+    return started || total ? '在读' : '未读';
   }
-  return book.readingPercentage >= 0.98 ? '已读完' : book.readingPercentage <= 0.02 ? '未读' : '在读';
+  if (book.readingPercentage >= 1) return '已读完';
+  return started || book.lastReadPosition?.trim() ? '在读' : '未读';
 }
 
 export function shelfPercent(book: CloudBook) {
-  const max = shelfStatus(book) === '已读完' ? 100 : book.format === 'cbz' ? 99 : 97;
-  return Math.max(0, Math.min(max, Math.round(book.readingPercentage * 100)));
+  if (shelfStatus(book) === '已读完') return 100;
+  return Math.max(0, Math.min(99, Math.round(book.readingPercentage * 100)));
+}
+
+export function shelfProgressLabel(book: CloudBook) {
+  if (book.readingPercentage > 0 && book.readingPercentage < .01) return '<1%';
+  if (book.readingPercentage === 0) return shelfStatus(book);
+  return shelfPercent(book) + '%';
 }
 
 export function manualKeys(raw?: string | null): string[] {
@@ -160,6 +169,32 @@ export const shelfAccept = {
   book: '.epub,.pdf,.mobi,.azw3,.fb2,.fb2.zip,.txt,.md,.markdown',
   comic: '.cbz',
 } as const;
+
+export function originalDownload(book: CloudBook, title: string) {
+  const format = book.format.toLowerCase();
+  const ext = book.convertedFromTxt ? 'txt' : /\.fb2\.zip$/i.test(book.filePath)
+    ? 'fb2.zip' : (/\.([^.\\/]+)$/.exec(book.filePath)?.[1] || format).toLowerCase();
+  const base = title.trim() || book.title.trim() || '原件';
+  const fileName = base + '.' + ext;
+  const mimeType = ['txt', 'md', 'markdown'].includes(ext) ? 'text/plain'
+    : ext === 'pdf' ? 'application/pdf'
+    : ext === 'cbz' || ext === 'fb2.zip' ? 'application/zip'
+    : ext === 'epub' ? 'application/epub+zip' : 'application/octet-stream';
+  return { fileName, mimeType };
+}
+
+// Flutter's existing export bridge accepts .md and a 240-code-unit filename.
+// Its temporary file also has to fit a 255-byte path component on Android.
+// Only shorten the suggested copy name. Preserve the format and the original.
+export function nativeBookName(name: string) {
+  const dot = name.endsWith('.fb2.zip') ? name.length - '.fb2.zip'.length : name.lastIndexOf('.');
+  const extension = name.endsWith('.markdown') ? '.md' : name.slice(dot);
+  const title = name.slice(0, dot).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_');
+  const bytes = new Uint8Array(255 - extension.length);
+  const { read } = new TextEncoder().encodeInto(title, bytes);
+  const base = title.slice(0, Math.min(read, 240 - extension.length)).replace(/[\uD800-\uDBFF]$/, '');
+  return base + extension;
+}
 
 export function repairAccept(book: CloudBook) {
   if (book.convertedFromTxt) return '.txt';

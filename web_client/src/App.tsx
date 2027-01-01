@@ -9,7 +9,7 @@ import { ReadingSyncStatus } from './components/ReadingSyncStatus';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, Route, useMatch, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { CloudOff, LibraryBig } from 'lucide-react';
-import { ApiError } from './api/client';
+import { ApiError, outbox } from './api/client';
 import { useCloudLibrary } from './api/useCloudLibrary';
 import { useWebIdentity } from './api/useWebIdentity';
 import { useSyncEvents } from './api/useSyncEvents';
@@ -113,6 +113,7 @@ function AuthenticatedApp() {
           <CloudOff aria-hidden className="mb-4" size={28} color="var(--anx-primary)" />
           <h1 className="text-xl font-semibold">{paused}</h1>
           <p className="mt-2 mb-6 leading-relaxed">操作已暂停。重新连接后将读取云端保存的内容。</p>
+          {outbox.hasInterrupted() && <p className="mb-4">阅读计时已暂停。请保留此页面，重连后将核对并补记断线前的阅读记录。关闭或刷新页面会丢失未确认的记录。</p>}
           {hasPendingSaves() && <p className="mb-4">有修改尚未确认，请先保留此页面。重连后会核对云端版本。</p>}
           <button type="button" className="anx-save w-full" onClick={reconnect}>重新连接</button>
         </section>

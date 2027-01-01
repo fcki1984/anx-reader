@@ -735,6 +735,7 @@
         let traversal;
         history.addEventListener('popstate', ({detail}) => { traversal = detail.state; }, true);
         let previous = visibleLocation?.cfi;
+        let finished = visibleLocation?.percentage === 1;
         renderer.addEventListener('relocate', ({ detail: { reason, index } }) => {
           if (hoveredMargin) reportPointer(hoveredMargin);
           // A turn across a spine boundary is reported as an anchor. Scroll
@@ -746,6 +747,9 @@
           // Focus reading supplies a point CFI for the chosen sentence,
           // distinct from the range covering the underlying page.
           const cfi = visibleLocation?.cfi;
+          // Scrolling the last few pixels can keep exactly the same text range.
+          const completionChanged = finished !== (visibleLocation?.percentage === 1);
+          finished = visibleLocation?.percentage === 1;
           const focus = renderer.inert && cfi && !cfi.includes(',');
           // Only user moves invalidate speech. A highlight can scroll to an
           // anchor or cross a chapter while the narration call is in progress.
@@ -754,7 +758,8 @@
           if (traversal != null) {
             reportProgress(traversal);
             traversal = undefined;
-          } else if (previous !== cfi && (crossed || reason === 'page' || reason === 'snap' || userScroll || focus))
+          } else if ((previous !== cfi || completionChanged) &&
+                     (crossed || reason === 'page' || reason === 'snap' || userScroll || focus))
             reportProgress();
           previous = cfi;
         });

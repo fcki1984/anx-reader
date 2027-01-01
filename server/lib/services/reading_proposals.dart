@@ -115,9 +115,9 @@ Map<String, (String, Json)> _proposalSpecs({bool? forBook, int? memoryCount}) {
       _object({
         'kind': _options('role skill'),
         'action': _options('create edit delete'),
-        'name': {..._text, 'maxLength': 80},
-        'newName': {..._text, 'maxLength': 80},
-        'instructions': {..._text, 'maxLength': 8000}
+        'name': _text,
+        'newName': _text,
+        'instructions': _text
       }, [
         'kind',
         'action',

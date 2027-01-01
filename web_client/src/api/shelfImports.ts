@@ -495,7 +495,7 @@ class ImportQueue {
         !row.task?.expired &&
         (e instanceof TypeError ||
           e instanceof SyntaxError ||
-          (e instanceof ApiError && (e.status === 0 || (e.status >= 500 && e.status !== 507))));
+          (e instanceof ApiError && (e.status === 0 || (e.status >= 500 && e.status !== 507 && e.code !== 'fb2_unavailable'))));
       row.phase = 'failed';
       if (e instanceof ApiError && e.code === 'chunk_conflict') {
         // A wrong file selection must not delete the original cloud task.

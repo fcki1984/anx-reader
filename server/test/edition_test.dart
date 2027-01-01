@@ -123,7 +123,15 @@ void main() {
     await prepare();
     final seq = app.db.latestSeq;
     expect(data(await inspect(original))['relation'], 'same');
-    expect((await inspect([1, 2, 3])).statusCode, 400);
+    for (final (name, reason) in [
+      ('invalid.epub', 'edition_epub_unreadable'),
+      ('invalid.txt', 'edition_txt_unreadable'),
+      ('invalid.pdf', 'edition_pdf_unreadable'),
+    ]) {
+      final failed = await inspect([1, 2, 3], name: name);
+      expect(failed.statusCode, 400);
+      expect(data(failed)['error'], reason);
+    }
     expect((await inspect(comic(3), name: 'test.cbz')).statusCode, 400);
     expect((await inspect(epub('新版'), source: comicKey(1))).statusCode, 409);
     expect((await inspect(epub('新版'), version: 0)).statusCode, 409);

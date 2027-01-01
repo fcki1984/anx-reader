@@ -170,8 +170,20 @@ body,
   gap: 3px;
   cursor: pointer;
 }
-.anx-search-group { display: flex; gap: 2px; margin-bottom: auto; }
-.anx-search { min-width: 48px; }
+.anx-cloud-status {
+  width: 80%;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--anx-outline-variant);
+}
+.anx-cloud-status .anx-connection { width: 100%; height: auto; min-height: 48px; gap: 4px; }
+.anx-page-actions { display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
+.anx-page-actions .anx-connection, .anx-page-actions .anx-search {
+  min-width: 44px;
+  min-height: 44px;
+  width: auto;
+  height: auto;
+}
 .anx-connection {
   display: grid;
   place-items: center;
@@ -228,10 +240,7 @@ body,
   }
   .anx-logo { display: none; }
   .anx-nav-icon { width: min(48px, 100%); }
-  .anx-nav-item, .anx-search-group { flex: 1; min-width: 0; gap: 0; }
-  .anx-search-group { margin: 0; }
-  .anx-search { width: 100%; min-width: 0; margin: 0; padding-top: 5px; gap: 5px; }
-  .anx-shelf-connection .anx-connection { width: 44px; height: 44px; }
+  .anx-nav-item { flex: 1; min-width: 0; gap: 0; }
   .anx-home > main { min-height: 0; }
   .anx-home > main[data-page="/ai"] > :first-child { animation: anx-ai-appear 180ms ease-out; }
   #root > div > form.anx-panel input { min-width: 0; }

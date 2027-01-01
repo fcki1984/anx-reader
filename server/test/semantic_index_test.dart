@@ -217,9 +217,26 @@ void main() {
     await start();
     expect((await status(key))['models'].first['done'], partial['done']);
     expect((await status())['batchSize'], 2);
+    expect((await status())['paused'], true);
+    var day = DateTime.utc(2027, 1, 1);
+    final deferred = IndexSchedule(app.fts, clock: () => day);
+    deferred.configure({
+      'enabled': true,
+      'revision': 0,
+      'utcOffsetMinutes': 0,
+      'time': '01:00',
+      'mode': 'semantic'
+    });
+    day = day.add(const Duration(days: 1));
+    await deferred.check();
+    expect(deferred.status['last']['state'], 'interrupted');
+    expect((await status(key))['models'].first['done'], partial['done']);
+    expect((await status())['paused'], true);
+    deferred.stop();
     expect((await status(other))['models'].first['done'], 0);
     await change('build', bge, key: key);
     await app.fts.semantics.idle;
+    expect((await status())['paused'], false);
     expect(await advertised(), bge);
     await search('方向', key: other, model: bge, code: 409);
     final hits = await search('野外辨认方向', key: key, model: bge);

@@ -23,7 +23,7 @@ enum LogCategory {
   backup,
 }
 
-/// A local, bounded journal. Never write into a library transaction, its
+/// A local, paged journal. Never write into a library transaction, its
 /// backups or its sync feed. Only fixed categories and known diagnostic codes
 /// cross the boundary, including for jobs that outlive the browser.
 class ServiceLog {
@@ -31,11 +31,14 @@ class ServiceLog {
       : _path = p.join(p.dirname(library.dbPath), 'service_log.db'),
         _generation = library.generation;
 
-  static const limit = 300;
+  static const pageSize = 300;
   final String _path, _generation;
   final bool echo;
   Database? _store;
-  bool _closed = false;
+  bool _closed = false, _clearing = false;
+  int? _count, _version;
+  static final _categories = LogCategory.values.map((c) => c.name).toSet();
+  static const _states = {'ok', 'cancelled', 'error'};
 
   Database get _db => _store ??= _open();
 
@@ -54,10 +57,7 @@ class ServiceLog {
           id INTEGER PRIMARY KEY, at_ms INTEGER NOT NULL, category TEXT NOT NULL,
           status TEXT NOT NULL, duration_ms INTEGER NOT NULL, http_status INTEGER, code TEXT
         );
-        CREATE TRIGGER IF NOT EXISTS trim_entries AFTER INSERT ON entries
-        BEGIN
-          DELETE FROM entries WHERE id <= NEW.id - $limit;
-        END;
+        DROP TRIGGER IF EXISTS trim_entries;
       ''');
       // A replacement or restored library must not inherit another visit's
       // history, even when reusing the same data directory.
@@ -86,31 +86,99 @@ class ServiceLog {
   void setEnabled(bool value) =>
       _db.execute('UPDATE settings SET enabled=?', [value ? 1 : 0]);
 
-  void clear() {
-    _db.execute('DELETE FROM entries');
-    _db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
+  Future<void> clear() async {
+    if (_clearing) throw const LogChanged();
+    _clearing = true;
+    try {
+      final last =
+          _db.select('SELECT max(id) FROM entries').single.values.first;
+      if (last == null) return;
+      // Preserve entries arriving after confirmation. Yield between writes so
+      // large journals don't hold the request isolate or a long write lock.
+      const chunk = 2048;
+      while (!_closed) {
+        _db.execute(
+            'DELETE FROM entries WHERE id IN (SELECT id FROM entries WHERE id<=? ORDER BY id LIMIT ?)',
+            [last, chunk]);
+        _count = null;
+        if (_db.updatedRows < chunk ||
+            _db.select(
+                'SELECT 1 FROM entries WHERE id<=? LIMIT 1', [last]).isEmpty)
+          break;
+        await Future<void>.delayed(Duration.zero);
+      }
+      if (_closed) throw const LogChanged();
+      _db.execute('VACUUM');
+      _db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
+    } finally {
+      _clearing = false;
+    }
   }
 
-  Map<String, Object> snapshot() => {
-        'enabled':
-            _db.select('SELECT enabled FROM settings').single['enabled'] == 1,
-        'limit': limit,
-        'entries': [
-          for (final row in _db
-              .select('SELECT * FROM entries ORDER BY id DESC LIMIT $limit'))
-            {
-              'id': row['id'],
-              'atMs': row['at_ms'],
-              'category': row['category'],
-              'status': row['status'],
-              'durationMs': row['duration_ms'],
-              if (row['http_status'] != null) 'httpStatus': row['http_status'],
-              if (row['code'] != null) 'code': row['code'],
-              if (AiFailure.description(row['code']) case final String message)
-                'message': message,
-            }
-        ]
-      };
+  Map<String, Object> snapshot({String? before}) {
+    int? cursor;
+    if (before != null) {
+      final pair = before.split('.');
+      if (pair.length != 2) throw const FormatException();
+      cursor = int.parse(pair.first);
+      final at = int.parse(pair.last);
+      if (cursor < 1 || at < 0) throw const FormatException();
+      if (_db.select('SELECT 1 FROM entries WHERE id=? AND at_ms=?',
+          [cursor, at]).isEmpty) {
+        throw const LogChanged();
+      }
+    }
+    final rows = cursor == null
+        ? _db.select(
+            'SELECT * FROM entries ORDER BY id DESC LIMIT ?', [pageSize + 1])
+        : _db.select(
+            'SELECT * FROM entries WHERE id < ? ORDER BY id DESC LIMIT ?',
+            [cursor, pageSize + 1]);
+    // A visible journal can refresh repeatedly. Count the whole file only
+    // on first read, after clearing or after writes by another connection.
+    final version = _db.select('PRAGMA data_version').single[0] as int;
+    if (_version != version) {
+      _version = version;
+      _count = null;
+    }
+    final total =
+        _count ??= _db.select('SELECT count(*) FROM entries').single[0] as int;
+    int pages(String property) =>
+        _db.select('PRAGMA $property').single.values.first as int;
+    return {
+      'enabled':
+          _db.select('SELECT enabled FROM settings').single['enabled'] == 1,
+      'limit': pageSize,
+      'total': total,
+      'sizeBytes': total == 0
+          ? 0
+          : pages('page_size') *
+              (pages('page_count') - pages('freelist_count')),
+      if (rows.length > pageSize)
+        'nextBefore':
+            '${rows[pageSize - 1]['id']}.${rows[pageSize - 1]['at_ms']}',
+      'entries': [
+        for (final row in rows.take(pageSize))
+          {
+            'id': row['id'],
+            'atMs': row['at_ms'],
+            'category': _categories.contains(row['category'])
+                ? row['category']
+                : 'service',
+            'status': _states.contains(row['status']) ? row['status'] : 'error',
+            'durationMs': row['duration_ms'],
+            if (row['http_status'] != null) 'httpStatus': row['http_status'],
+            // An older writer may have stored an unrecognized diagnostic.
+            if (row['code'] != null)
+              'code': AiFailure.description(row['code']) == null
+                  ? 'failed'
+                  : row['code'],
+            if (AiFailure.description(row['code']) case final String message)
+              'message': message,
+          }
+      ]
+    };
+  }
 
   void record(LogCategory category,
       {required int durationMs,
@@ -142,6 +210,7 @@ class ServiceLog {
         known ?? (code != null ? 'failed' : null),
         _generation,
       ]);
+      if (_db.updatedRows == 1 && _count != null) _count = _count! + 1;
       if (echo && _db.updatedRows == 1) {
         stdout.writeln('${category.name} $status ${durationMs}ms');
       }
@@ -219,4 +288,8 @@ class ServiceLog {
           LogCategory.library,
         _ => LogCategory.service,
       };
+}
+
+class LogChanged implements Exception {
+  const LogChanged();
 }

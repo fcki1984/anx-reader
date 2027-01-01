@@ -86,9 +86,9 @@ class _Job {
           'retryable': true,
         },
         'received': [
-          for (var index = 0; index < count; index++)
-            if (received.containsKey('$index'))
-              {'index': index, 'sha256': received['$index']},
+          // A declared size can be far larger than the received set.
+          for (final index in (received.keys.map(int.parse).toList()..sort()))
+            {'index': index, 'sha256': received['$index']},
         ],
         if (state == 'failed') ...?outcome,
         if (state == 'completed' || state == 'preview')
@@ -131,7 +131,8 @@ class UploadRoutes {
   Router get router {
     final r = Router();
     r.get('/api/uploads', _list);
-    r.get('/api/import/results', (Request req) => ImportResults.list(db, req));
+    r.get('/api/import/results',
+        (Request req) => ImportResults.list(db, library.blobStore, req));
     const base = '/api/uploads/<id>';
     r.put(base, (Request req, String id) => _handle(req, id, 'create'));
     r.get(base, (Request req, String id) => _handle(req, id, 'get'));
@@ -436,17 +437,15 @@ class UploadRoutes {
     final name = body['fileName'];
     final size = body['sizeBytes'];
     final digest = body['sha256'];
+    if (size is num && size > maxUploadBytes) throw uploadSizeUnrepresentable;
     if (name is! String ||
         name.trim().isEmpty ||
-        name.length > 1024 ||
         name.contains(RegExp(r'[\x00-\x1f/\\]')) ||
         size is! int ||
         size <= 0 ||
         digest != null && (digest is! String || !_sha.hasMatch(digest))) {
       throw _invalid;
     }
-    final txt = name.toLowerCase().endsWith('.txt');
-    uploadSize('$size', txt ? maxTextUploadBytes : maxUploadBytes);
     final allowed = switch (purpose) {
       'import' => ['groupKey', 'groupCreatedAt', 'repairKey'],
       'edition' => ['bookKey', 'bookVersion'],
@@ -551,8 +550,7 @@ class UploadRoutes {
     try {
       final id = req.headers['x-anx-upload-id']!;
       final name = uploadName(req.headers['x-filename'] ?? '');
-      final size =
-          uploadSize(req.headers['x-anx-file-size'], maxTextUploadBytes);
+      final size = uploadSize(req.headers['x-anx-file-size'], maxUploadBytes);
       if (!_id.hasMatch(id) ||
           size == null ||
           (req.headers['content-type'] ?? '')
@@ -620,7 +618,8 @@ class UploadRoutes {
           const {400, 409, 413, 415, 422}.contains(response.statusCode) &&
           hash.complete &&
           _byKey(job.key)?.state == 'receiving') {
-        ImportResults.save(db, name, {'error': 'invalid_book'});
+        final error = response.context['anx.errorCode'];
+        if (error is String) ImportResults.save(db, name, {'error': error});
       }
       return response;
     } on UploadFailure catch (e) {
@@ -724,7 +723,11 @@ class UploadRoutes {
       return job.response();
     } on UploadFailure catch (e) {
       return e.response();
-    } on FormatException {
+    } on FormatException catch (error) {
+      if (error.message == 'Body too large') {
+        return jsonError(413, 'upload_metadata_too_large',
+            'Upload request metadata exceeds 16 KiB.');
+      }
       return _invalid.response();
     } on FileSystemException {
       return _writeFailure.response();

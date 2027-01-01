@@ -125,6 +125,9 @@ export function useShelfImport(
   );
   const panel = (
     <>
+      {!globalThis.crypto?.subtle && (
+        <p className="mb-2 text-sm">导入或补齐 32 MiB 及以上的文件需要校验分块，请使用 HTTPS 或本机地址。</p>
+      )}
       {!!active.length && (
         <section
           className="anx-panel mb-3 space-y-2 px-4 py-3 [overflow-wrap:anywhere]"

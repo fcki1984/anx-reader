@@ -1,5 +1,5 @@
-import { skipToken, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { currentDeviceId, libraryStorageKey, requestJson } from '../api/client';
+import { skipToken, useInfiniteQuery, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { ApiError, currentDeviceId, libraryStorageKey, requestJson } from '../api/client';
 import { notify } from './Notifications';
 import { pill, ShelfDialog, shelfError } from './ShelfDialogs';
 
@@ -9,10 +9,12 @@ type CloudResult = {
   fileName: string;
   outcome: 'imported' | 'duplicate' | 'deleted' | 'repaired' | 'edition' | 'failed';
   finishedAtMs: number;
+  errorCode?: string;
   bookKey?: string;
   title?: string;
   isDeleted?: boolean;
   hasFile?: boolean;
+  hasTextSource?: boolean;
 };
 const key = (source: Source | 'open') => ['importReport', libraryStorageKey(source), currentDeviceId()];
 
@@ -95,17 +97,20 @@ export function ImportReportDialog() {
 
 function CloudImportResults({ source }: { source: Source }) {
   const device = currentDeviceId();
-  const results = useQuery({
+  const results = useInfiniteQuery({
     queryKey: ['cloudImportResults', libraryStorageKey(source), device],
-    queryFn: ({ signal }) =>
-      requestJson<{ limit: number; results: CloudResult[] }>('/api/import/results?source=' + source, {
-        headers: device ? { 'X-Anx-Device': device } : undefined,
-        signal,
-      }),
+    initialPageParam: '',
+    queryFn: ({ signal, pageParam }) =>
+      requestJson<{ nextCursor?: string; results: CloudResult[] }>(
+        '/api/import/results?source=' + source + (pageParam ? '&before=' + encodeURIComponent(pageParam) : ''),
+        { headers: device ? { 'X-Anx-Device': device } : undefined, signal },
+      ),
+    getNextPageParam: page => page.nextCursor,
     retry: false,
     gcTime: 0,
     networkMode: 'always',
   });
+  const items = results.data?.pages.flatMap(page => page.results) ?? [];
   const labels = {
     imported: '已导入',
     repaired: '已补齐原件',
@@ -127,12 +132,15 @@ function CloudImportResults({ source }: { source: Source }) {
       {results.data && (
         <>
           <p className="text-xs opacity-70">
-            {results.data.results.length ? '最多保留最近 ' + results.data.limit + ' 项' : '暂无云端导入结果'}
+            {items.length ? '已显示 ' + items.length + ' 项' : '暂无云端导入结果'}
           </p>
           <ol className="mt-2 space-y-2 text-xs [overflow-wrap:anywhere]">
-            {results.data.results.map((item, index) => (
+            {items.map((item, index) => (
               <li key={index} className="border-t border-[var(--anx-outline-variant)] py-2">
                 {item.fileName} · {labels[item.outcome]} · {new Date(item.finishedAtMs).toLocaleString()}
+                {item.errorCode && <span className="block">
+                  {shelfError(new ApiError(400, item.errorCode, ''))}
+                </span>}
                 {item.bookKey && (
                   <span className="block opacity-80">
                     {item.title === undefined
@@ -141,12 +149,21 @@ function CloudImportResults({ source }: { source: Source }) {
                         item.title +
                         '》 · ' +
                         (item.isDeleted ? '当前在回收站' : '当前在书架') +
-                        (item.hasFile ? ' · 有原件' : ' · 缺原件')}
+                        (item.hasTextSource === undefined
+                          ? item.hasFile ? ' · 有原件' : ' · 缺原件'
+                          : (item.hasFile ? ' · 有阅读文件' : ' · 缺阅读文件') +
+                            (item.hasTextSource ? ' · 有 TXT 原件' : ' · 缺 TXT 原件'))}
                   </span>
                 )}
               </li>
             ))}
           </ol>
+          {results.hasNextPage && (
+            <button type="button" className={pill} disabled={results.isFetching}
+              onClick={() => void results.fetchNextPage()}>
+              {results.isFetchNextPageError ? '重试加载更早的结果' : '加载更早的结果'}
+            </button>
+          )}
         </>
       )}
     </>

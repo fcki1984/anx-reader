@@ -78,6 +78,13 @@ beforeEach(async () => {
       fail = undefined;
       return Response.json(current, { status: current.status });
     }
+    if (url === '/api/admin/logs?before=1.99') {
+      return Response.json({
+        ...logs,
+        nextBefore: undefined,
+        entries: [{ ...logs.entries[1], id: 0, durationMs: 808 }],
+      });
+    }
     if (url === '/api/admin/logs') {
       if (method === 'PATCH') logs.enabled = body.enabled;
       if (method === 'DELETE') logs.entries = [];
@@ -144,10 +151,12 @@ it('validates daily schedule, saves the local offset on first use and disables w
   expect(toggle().checked).toBe(false);
   await click(toggle());
   await value('每日备份时间', '05:40');
-  for (const bad of ['', '0', '1.5', '366']) {
+  for (const bad of ['', '0', '1.5', '-2']) {
     await value('最大定时备份数量', bad);
     expect(find('保存定时设置').disabled).toBe(true);
   }
+  await value('最大定时备份数量', '730');
+  expect(find('保存定时设置').disabled).toBe(false);
   await value('最大定时备份数量', '2');
   await click('保存定时设置');
   expect(calls.at(-1)).toMatchObject({
@@ -271,4 +280,83 @@ it('refreshes after a running schedule finishes and lists the new file without d
   expect(find('立即备份数据库').disabled).toBe(false);
   expect(el.querySelector<HTMLInputElement>('[type=number]')!.value).toBe('15');
   expect(find('保存定时设置').disabled).toBe(false);
+});
+
+it('shows a pending backup and its retry separately from the next regular run', async () => {
+  data.schedule = {
+    ...manual,
+    enabled: true,
+    revision: 1,
+    dueAtMs: 10000,
+    nextRunMs: Date.now() + 60000,
+    last: { state: 'busy', atMs: Date.now() },
+  };
+  await mount(<DatabaseBackups />);
+  expect(el.textContent).toContain('待补做 · 下次尝试');
+  expect(el.textContent).toContain('等待其他备份');
+  expect(calls.every((c) => c.method === 'GET')).toBe(true);
+});
+
+it('navigates older log pages and clears from an older page only after confirmation', async () => {
+  logs = { ...logs, total: 303, sizeBytes: 1048576, nextBefore: '1.99' };
+  await mount(<CloudLogs />);
+  expect(el.textContent).toContain('共 303 条');
+  expect(el.textContent).toContain('1.00 MiB');
+  await click('更早日志');
+  expect(el.textContent).toContain('808 ms');
+  expect(calls.at(-1)?.device).toBe('web-test');
+  await click('较新日志');
+  expect(el.textContent).toContain('310 ms');
+  await click('更早日志');
+  vi.stubGlobal(
+    'confirm',
+    vi.fn(() => true),
+  );
+  logs = { ...logs, total: 0, sizeBytes: 0, nextBefore: undefined };
+  await click('清空日志');
+  expect(el.textContent).toContain('暂无运行日志');
+  expect(el.textContent).not.toContain('808 ms');
+});
+
+it('allows turning off a running schedule without requesting another backup', async () => {
+  data.schedule = { ...manual, enabled: true, revision: 1, last: { state: 'running', atMs: Date.now() } };
+  await mount(<DatabaseBackups />);
+  await click(toggle());
+  await click('保存定时设置');
+  expect(calls.filter((c) => c.method !== 'GET')).toEqual([
+    expect.objectContaining({
+      method: 'PUT',
+      body: expect.objectContaining({ enabled: false, revision: 1 }),
+    }),
+  ]);
+  expect(el.textContent).toContain('当前仅手动备份');
+});
+
+it('refreshes current logs while enabled, holds older pages still and hides a deleted page', async () => {
+  logs = { ...logs, total: 303, sizeBytes: 1048576, nextBefore: '1.99' };
+  await mount(<CloudLogs />);
+  const advance = async () =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(5100);
+    });
+  logs.total = 304;
+  await advance();
+  expect(el.textContent).toContain('共 304 条');
+  await click('更早日志');
+  const pages = calls.length;
+  await advance();
+  expect(calls).toHaveLength(pages);
+  expect(el.textContent).toContain('808 ms');
+  fail = { status: 409, error: 'logs_changed' };
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ['cloudLogs'] });
+  });
+  await tick();
+  expect(el.textContent).not.toContain('808 ms');
+  await click('刷新日志');
+  expect(el.textContent).toContain('共 304 条');
+  await click(toggle());
+  const stopped = calls.length;
+  await advance();
+  expect(calls).toHaveLength(stopped);
 });

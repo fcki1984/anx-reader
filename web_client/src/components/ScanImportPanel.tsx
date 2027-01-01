@@ -97,7 +97,7 @@ export function ScanImportPanel() {
         const changed = e instanceof ApiError && e.code === 'inbox_changed';
         updated.set(item.name, {
           retryable: !changed,
-          label: changed ? '文件已变动，请重新扫描后选择。' : shelfError(e),
+          label: shelfError(e),
         });
       }
       setOutcomes(new Map(updated));
@@ -116,8 +116,8 @@ export function ScanImportPanel() {
     <section className="anx-panel space-y-3 p-4 text-sm [overflow-wrap:anywhere]">
       <p>将文件放入云库部署目录下的 import 文件夹，传完后再扫描。仅扫描顶层，书籍和漫画按格式归架。</p>
       <p className="text-xs opacity-75">
-        支持 EPUB、PDF、MOBI、AZW3、FB2、FB2.ZIP、TXT、Markdown（.md 或 .markdown）和 CBZ。Markdown 按 UTF-8 纯文本阅读。每本最大 2 GiB，TXT 最大 32
-        MiB。导入会另存一份，原文件仍占空间，核对后可自行清理。
+        支持 EPUB、PDF、MOBI、AZW3、FB2、FB2.ZIP、TXT、Markdown（.md 或 .markdown）和 CBZ。Markdown 按 UTF-8 纯文本阅读。不扫描子目录、链接、隐藏文件、以 ~ 开头的文件和临时下载文件。
+        最近两秒有变化的文件请稍后重新扫描。导入需另存原件，TXT 还会生成 EPUB，请留足磁盘空间。
       </p>
       <div className="flex flex-wrap gap-2">
         <button className={pill} disabled={!!busy} onClick={scan}>
@@ -172,12 +172,14 @@ export function ScanImportPanel() {
                 <span>
                   {row.name}
                   <small className="block opacity-75">
-                    {format} · {size(row.size)}
+                    {format}{Number.isSafeInteger(row.size) && ' · ' + size(row.size)}
                   </small>
                 </span>
               </label>
               <span className="min-w-0 flex-1 text-xs sm:flex-none">
-                {outcome?.label ?? status[row.status]}
+                {row.status === 'too_large' && row.size > Number.MAX_SAFE_INTEGER
+                  ? '文件过大，网页无法精确核对大小'
+                  : outcome?.label ?? status[row.status]}
               </span>
               {outcome?.retryable && (
                 <button className={pill} disabled={!!busy} onClick={() => submit([row])}>

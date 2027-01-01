@@ -66,6 +66,19 @@ void main() {
           expected: expected,
           body: {'updates': updates});
 
+  test('speech cache budgets preserve custom values and reject stale edits',
+      () async {
+    const key = 'speech.cacheMiB';
+    for (final invalid in ['', '-1', '3.2', '1e3', '9007199254740992']) {
+      await save([edit(key, invalid)], expected: 400);
+    }
+    await save([edit(key, '2048')]);
+    await save([edit(key, '0', '8')], peer: true, expected: 409);
+    expect((await send(headers: second))['entries'][key], '2048');
+    await save([edit(key, '0', '2048')], peer: true);
+    expect((await send())['entries'][key], '0');
+  });
+
   test('large edition outline is available intact to a new browser', () async {
     const key = 'epub-outline:["book","edition"]';
     final value = jsonEncode({

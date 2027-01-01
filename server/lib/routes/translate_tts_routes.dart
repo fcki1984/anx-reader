@@ -297,7 +297,9 @@ class TranslateAndTtsRoutes {
       if (previous is! int ||
           next is! int ||
           next < 0 ||
-          next > 50000 ||
+          previous < 0 ||
+          // The same version is read back as a JSON number by Web clients.
+          next > 9007199254740991 ||
           body.length != 2) {
         throw const FormatException();
       }
@@ -306,7 +308,7 @@ class TranslateAndTtsRoutes {
       }
       return jsonOk({'ok': true});
     } on FormatException {
-      return jsonError(400, 'invalid_limit', '请输入 0 到 50000 之间的整数。');
+      return jsonError(400, 'invalid_limit', '请输入能精确保存的非负整数。');
     }
   }
 

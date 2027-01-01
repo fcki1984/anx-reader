@@ -7,6 +7,7 @@ import { api, ApiError } from '../api/client';
 import { lastUsed, recordLastUse, mergeReceipt, saveLocalMemory } from '../api/personalMemory';
 import type { AiSession } from '../api/types';
 import { useSessionRole } from '../components/SessionRole';
+import { CompanionCatalog } from '../components/CompanionCatalog';
 import { UsedMemories } from '../components/PersonalMemory';
 
 const session: AiSession = {
@@ -219,4 +220,30 @@ it('a direct memory view starts filtered, never shows pending unrelated merges, 
   await api.me();
   await show(<UsedMemories sessionId="one" messageId="a" />);
   expect(host.textContent).toBe('');
+});
+
+it('opens long roles and skills in full, warns about old readers and allows long trials', async () => {
+  const name = '角色名'.repeat(50) + '尾';
+  const body = '阅读方法'.repeat(3000) + '指令尾';
+  const record = { id: 'editor', revision: 'r', data: { name, body } };
+  client.setQueryData(['servicesConfig'], {});
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+  try {
+    for (const kind of ['roles', 'skills'] as const) {
+      client.setQueryData(['readingData', kind], { items: [record] });
+      await show(<CompanionCatalog key={kind} knowledgeTab={kind} />);
+      expect(host.textContent).toContain('旧版原生客户端无法同步');
+      const edit = [...host.querySelectorAll('button')].find((item) => item.textContent === '编辑')!;
+      await act(async () => edit.click());
+      const input = host.querySelector<HTMLInputElement>('input[placeholder="名称 / 标题"]')!;
+      const instructions = host.querySelector<HTMLTextAreaElement>('textarea[placeholder="详细指令…"]')!;
+      expect(input.value).toBe(name);
+      expect(instructions.value).toBe(body);
+      expect(input.hasAttribute('maxlength')).toBe(false);
+      expect(instructions.hasAttribute('maxlength')).toBe(false);
+      if (kind === 'skills') {
+        expect(host.querySelector('textarea[aria-label="试用样例"]')!.hasAttribute('maxlength')).toBe(false);
+      }
+    }
+  } finally { Reflect.deleteProperty(Element.prototype, 'scrollIntoView'); }
 });

@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:anx_cloud_server/routes/import_results.dart';
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/storage/library_backup.dart';
+import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
@@ -63,7 +64,7 @@ void main() {
           extra: {'x-anx-chunk-sha256': hash ?? sha(data)},
           status: status);
   Future<Json> finish({String path = base, String state = 'completed'}) async {
-    for (var n = 0; n < 1000; n++) {
+    for (var n = 0; n < 12000; n++) {
       final result = await send('GET', path);
       if (result['state'] != 'processing') {
         expect(result['state'], state, reason: result.toString());
@@ -141,6 +142,77 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  if (Platform.environment['ANX_LARGE_UPLOAD_TEST'] == '1') {
+    test(
+        'over 2 GiB resumes actual verified parts, commits once and serves the final PDF bytes',
+        () async {
+      final watch = Stopwatch()..start();
+      final first = Uint8List(chunkSize);
+      const text = 'BT /F1 14 Tf 50 700 Td (LargeBookMarker) Tj ET';
+      final objects = [
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+        '<< /Length ${text.length} >>\nstream\n$text\nendstream',
+      ];
+      var header = '%PDF-1.6\n';
+      final offsets = <int>[];
+      for (final (i, object) in objects.indexed) {
+        offsets.add(header.length);
+        header += '${i + 1} 0 obj\n$object\nendobj\n';
+      }
+      first.setAll(0, ascii.encode(header));
+      const boundary = 2 << 30;
+      final tail = ascii.encode('xref\n0 6\n0000000000 65535 f \n'
+          '${offsets.map((o) => "${o.toString().padLeft(10, '0')} 00000 n \n").join()}'
+          'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n$boundary\n%%EOF\n');
+      final size = boundary + tail.length;
+      final parts = boundary ~/ chunkSize;
+      final meta = metadata(size, extra: {'fileName': 'long.pdf'});
+      await send('PUT', base, body: meta, status: 201);
+      await part(parts, tail);
+      await part(0, first);
+      await restart();
+      final receipt = await send('PUT', base, body: meta);
+      expect((receipt['received'] as List).map((p) => p['index']), [0, parts]);
+      await send('POST', '$base/commit', status: 409);
+      final blank = Uint8List(chunkSize);
+      final hash = sha(blank);
+      for (var i = 1; i < parts; i++) {
+        await part(i, blank, hash: hash);
+        if (i % 64 == 0)
+          print('verified ${i + 1} parts after ${watch.elapsed}');
+      }
+      await send('POST', '$base/commit', status: 202);
+      var result = await send('GET', base);
+      while (result['state'] == 'processing') {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        result = await send('GET', base);
+      }
+      expect(result['state'], 'completed', reason: result['message']);
+      expect(staged(), isEmpty);
+      final item = result['result'] as Json;
+      final bookKey = item['bookKey'];
+      final blob = app.db.getBlobBySha256(item['fileSha256'])!;
+      final path = app.blobStore.absolutePath(blob['rel_path'] as String);
+      expect(File(path).lengthSync(), size);
+      await restart();
+      expect((await send('POST', '$base/commit'))['result'], item);
+      expect(app.db.listBooks(), hasLength(1));
+      final response = await handler(Request(
+          'GET', Uri.parse('http://localhost/api/books/$bookKey/original'),
+          headers: {...headers, 'range': 'bytes=$boundary-'}));
+      expect(response.statusCode, 206);
+      expect(await response.read().expand((c) => c).toList(), tail);
+      final rendered =
+          await Process.run('pdftotext', ['-f', '1', '-l', '1', path, '-']);
+      expect(rendered.exitCode, 0, reason: '${rendered.stderr}');
+      expect(rendered.stdout, contains('LargeBookMarker'));
+      print(
+          'stored $size bytes in ${parts + 1} parts, tail ${tail.length}, reopened ${rendered.stdout.toString().trim()}, elapsed ${watch.elapsed}');
+    }, timeout: const Timeout(Duration(minutes: 25)));
+  }
   test(
       'resumable Markdown preserves the original and the verified receipt after restart',
       () async {
@@ -225,19 +297,24 @@ void main() {
       () async {
     // Declaring a legal upper bound must never reserve the entire file.
     for (final m in [
-      metadata(2 << 30),
-      {...metadata(32 << 20), 'fileName': 'legal.TXT'},
+      metadata((2 << 30) + 1),
+      metadata((1 << 53) - 1),
+      {...metadata(3), 'fileName': '${'x' * 1025}.fb2'},
+      {...metadata((32 << 20) + 1), 'fileName': 'legal.TXT'},
     ]) {
       await send('PUT', base, body: m, status: 201);
       expect(staged(), isEmpty);
       await send('DELETE', base);
     }
-    for (final m in [
-      metadata((2 << 30) + 1),
-      {...metadata((32 << 20) + 1), 'fileName': 'too.TXT'}
-    ]) {
-      await send('PUT', base, body: m, status: 413);
+    for (final size in [1 << 53, 1e100]) {
+      final result = await send('PUT', base,
+          body: {...metadata(3), 'sizeBytes': size}, status: 413);
+      expect(result['error'], 'upload_size_unrepresentable');
     }
+    final hugeName = metadata(3, extra: {'fileName': '${'字' * 5500}.fb2'});
+    expect((await send('PUT', base, body: hugeName, status: 413))['error'],
+        'upload_metadata_too_large');
+    expect(staged(), isEmpty);
     for (final m in [
       metadata(0),
       metadata(-1),
@@ -255,7 +332,8 @@ void main() {
         body: {...meta, 'groupKey': 'group:other'}, status: 409);
     await part(1, original, status: 400);
     await part(0, original.sublist(1), status: 400);
-    await part(0, [...original, 0], status: 413);
+    expect((await part(0, [...original, 0], status: 413))['error'],
+        'upload_length_exceeded');
     await part(0, original, hash: sha(revised), status: 400);
     expect((await send('GET', base))['received'], isEmpty);
     expect(staged(), isEmpty);
@@ -664,6 +742,116 @@ void main() {
     expect((await send('GET', resultPath, auth: b))['results'], before);
   });
 
+  if (Platform.environment['ANX_UPLOAD_TEXT_LIMIT'] == '1') {
+    test(
+        'large TXT scan, resumable edition preview and explicit confirmation preserve source and chapter tail',
+        () async {
+      final inbox = Directory(p.join(root.path, 'inbox'))..createSync();
+      final file = File(p.join(inbox.path, 'unbroken.txt'));
+      final block = Uint8List(chunkSize)..fillRange(0, chunkSize, 97);
+      final output = file.openWrite();
+      output.add(utf8.encode('第一章 测试\r\n'));
+      for (var n = 0; n < 4; n++) output.add(block);
+      output.add(utf8.encode('终点🏮\r\n第二章 末章\n扫描尾标'));
+      await output.close();
+      file.setLastModifiedSync(
+          DateTime.now().subtract(const Duration(minutes: 1)));
+      await app.close();
+      app = AnxCloudApp(dataDir: root.path, importDir: inbox.path);
+      handler = app.buildHandler();
+      headers = await webHeaders('reader');
+      final selection =
+          (await send('POST', '/api/import/scan'))['items'].single;
+      expect(selection['status'], 'ready');
+      expect(app.db.listBooks(), isEmpty);
+      final scanned = await send('POST', '/api/import/selected',
+          body: selection, status: 201);
+      final oldKey = scanned['bookKey'];
+      expect(oldKey, 'md5:${await md5.bind(file.openRead()).first}');
+      Future<void> check(String key, String tail) async {
+        final bytes = await handler(Request(
+            'GET', Uri.parse('http://localhost/api/books/$key/file'),
+            headers: headers));
+        expect(bytes.statusCode, 200);
+        final epub = ZipDecoder()
+            .decodeBytes(await bytes.read().expand((c) => c).toList());
+        final ncx = utf8.decode(epub.findFile('OEBPS/toc.ncx')!.content);
+        expect('<navPoint '.allMatches(ncx), hasLength(2));
+        final pages = epub.files
+            .where((f) => f.isFile && f.name.endsWith('.xhtml'))
+            .toList();
+        var chars = 0;
+        var found = false;
+        for (var n = 0; n < pages.length; n++) {
+          final page =
+              utf8.decode(epub.findFile('OEBPS/xhtml/$n.xhtml')!.content);
+          chars += 'a'
+              .allMatches(page.substring(
+                  page.indexOf('<body>'), page.indexOf('</body>')))
+              .length;
+          if (page.contains('终点🏮')) found = true;
+          if (n == pages.length - 1) expect(page, contains(tail));
+        }
+        expect(chars, 32 << 20);
+        expect(found, isTrue);
+        final raw = await handler(Request(
+            'GET', Uri.parse('http://localhost/api/books/$key/original'),
+            headers: headers));
+        expect(raw.statusCode, 200);
+        expect(await sha256.bind(raw.read()).first,
+            await sha256.bind(file.openRead()).first);
+        print(
+            'read back ${await file.length()} source bytes, ${pages.length} XHTML resources, $chars body markers, $tail');
+      }
+
+      await check(oldKey, '扫描尾标');
+      Future<Json> currentText() async =>
+          (await send('GET', '/api/import/results?source=scan'))['results']
+              .single;
+      expect((await currentText())['hasTextSource'], isTrue);
+      final raw = app.db.db.select(
+          'SELECT rel_path FROM book_sources JOIN blobs USING(sha256) WHERE book_key=?',
+          [oldKey]).single;
+      await File(app.blobStore.absolutePath(raw['rel_path'])).delete();
+      expect((await currentText())['hasFile'], isTrue);
+      expect((await currentText())['hasTextSource'], isFalse);
+      await file.writeAsString('换版尾标', mode: FileMode.append);
+      final meta = metadata(file.lengthSync(), purpose: 'edition', extra: {
+        'fileName': 'new.txt',
+        'bookKey': oldKey,
+        'bookVersion': app.db.getBook(oldKey)!.serverSeq,
+      });
+      await send('PUT', base, body: meta);
+      final input = await file.open();
+      try {
+        for (var n = 0; n * chunkSize < file.lengthSync(); n++) {
+          await part(n, await input.read(chunkSize));
+        }
+      } finally {
+        await input.close();
+      }
+      await send('POST', '$base/commit', status: 202);
+      final draft = await finish(state: 'preview');
+      expect(draft['result']['compatible'], false);
+      expect(app.db.listBooks(), hasLength(1));
+      await restart();
+      await send('POST', '$base/confirm',
+          body: {'relation': 'new'}, status: 202);
+      final fresh = await finish();
+      await check(fresh['result']['bookKey'], '换版尾标');
+      expect(app.db.listBooks(), hasLength(2));
+      expect(
+          (await send('GET', '/api/import/results?source=scan'))['results']
+              .single['outcome'],
+          'imported');
+      expect(
+          (await send('GET', '/api/import/results?source=shelf'))['results']
+              .single['outcome'],
+          'edition');
+      expect(staged(), isEmpty);
+    }, timeout: const Timeout(Duration(minutes: 5)));
+  }
+
   test(
       'scan results contain only file names, stay separate and do not transfer the inbox selection',
       () async {
@@ -686,10 +874,19 @@ void main() {
         .single;
     expect(report['fileName'], 'test.fb2');
     expect(report['outcome'], 'imported');
+    expect(report['hasFile'], isTrue);
+    final blob = app.db.getBlobBySha256(sha(original))!;
+    await File(app.blobStore.absolutePath(blob['rel_path'] as String)).delete();
+    final missing =
+        await send('GET', '/api/import/results?source=scan', auth: b);
+    expect(missing['results'].single['hasFile'], isFalse);
     expect(jsonEncode(report), isNot(contains(inbox.path)));
     expect(jsonEncode(report), isNot(contains(item['version'])));
     await send('POST', '/api/import/selected',
         auth: b, body: selection, status: 409);
+    final changed =
+        await send('GET', '/api/import/results?source=scan', auth: b);
+    expect(changed['results'].first['errorCode'], 'inbox_changed');
     expect(
         (await send('GET', '/api/import/results?source=shelf',
             auth: b))['results'],
@@ -698,15 +895,17 @@ void main() {
   });
 
   test(
-      'recent import results are bounded per source, never store full paths and reflect the current book',
+      'import history survives old-schema upgrade and pages without skipping concurrent arrivals',
       () async {
     final web = await webHeaders('reader');
     await seed();
     for (var n = 0; n < 105; n++) {
       ImportResults.save(
           app.db, '/private/inbox/$n.fb2', {'bookKey': key(original)},
-          finishedAt: n);
+          finishedAt: n ~/ 10);
     }
+    app.db.db.execute('ALTER TABLE web_import_results DROP COLUMN error_code');
+    await restart();
     ImportResults.save(
         app.db, r'C:\private\folder\server.fb2', {'error': 'invalid_book'},
         source: 'scan');
@@ -721,14 +920,25 @@ void main() {
     expect(shelf['results'].first['isDeleted'], isTrue);
     expect(shelf['results'].first['hasFile'], isFalse);
     expect(shelf['results'].last['fileName'], '5.fb2');
+    ImportResults.save(app.db, 'new.fb2', {'bookKey': key(original)});
+    await restart();
+    final older = await send(
+        'GET', '/api/import/results?source=shelf&before=${shelf['nextCursor']}',
+        auth: web);
+    expect(older['nextCursor'], isNull);
+    expect((older['results'] as List).map((e) => e['fileName']),
+        ['4.fb2', '3.fb2', '2.fb2', '1.fb2', '0.fb2']);
+    await send('GET', '/api/import/results?source=shelf&before=x',
+        auth: web, status: 400);
     final scan = (await send('GET', '/api/import/results?source=scan',
             auth: web))['results']
         .single;
     expect(scan['fileName'], 'server.fb2');
     expect(scan['outcome'], 'failed');
+    expect(scan['errorCode'], 'invalid_book');
     expect(scan.containsKey('bookKey'), isFalse);
     expect(app.db.db.select('SELECT file_name FROM web_import_results'),
-        hasLength(101));
+        hasLength(107));
     expect(
         app.db.db.select(
             "SELECT 1 FROM web_import_results WHERE file_name LIKE '%private%'"),

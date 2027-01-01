@@ -89,6 +89,97 @@ void main() {
         'utcOffsetMinutes': 480
       };
 
+  test('catch-up finishing after the next daily time keeps the newly due slot',
+      () async {
+    var now = DateTime.utc(2027, 1, 1, 18);
+    final daily = HotBackups(app.db, clock: () => now);
+    addTearDown(daily.close);
+    daily.configure(plan());
+    now = DateTime.utc(2027, 1, 2, 18, 59, 59);
+    final prior = daily.check();
+    now = DateTime.utc(2027, 1, 2, 19, 0, 2);
+    await prior;
+    expect(daily.schedule['nextRunMs'],
+        DateTime.utc(2027, 1, 2, 19).millisecondsSinceEpoch);
+    await daily.check();
+    expect((await daily.list()).length, 2);
+    expect(daily.schedule['nextRunMs'],
+        DateTime.utc(2027, 1, 3, 19).millisecondsSinceEpoch);
+  });
+
+  test('resuming a restored schedule does not rotate away newer snapshots',
+      () async {
+    var now = DateTime.utc(2027, 1, 1, 18);
+    final daily = HotBackups(app.db, clock: () => now);
+    daily.configure(plan(count: 1));
+    now = DateTime.utc(2027, 1, 1, 19);
+    await daily.check();
+    final first =
+        File(p.join(backups, (await daily.list()).single['fileName']));
+    daily.configure(plan(revision: 1, count: 2));
+    now = DateTime.utc(2027, 1, 2, 19);
+    await daily.check();
+    final future =
+        File(p.join(backups, (await daily.list()).first['fileName']));
+    await daily.close();
+    expect(first.existsSync(), isTrue);
+    expect(future.existsSync(), isTrue);
+    final path = app.db.dbPath;
+    await app.close();
+    await first.copy(path);
+    app = AnxCloudApp(dataDir: dir.path);
+    now = DateTime.utc(2027, 1, 1, 19, 0, 10);
+    final restored = HotBackups(app.db, clock: () => now);
+    addTearDown(restored.close);
+    await restored.check();
+    expect(restored.schedule['last']['state'], 'success');
+    expect(future.existsSync(), isTrue);
+  });
+
+  test('a damaged pending snapshot cannot satisfy a lost receipt', () async {
+    var now = DateTime.utc(2027, 1, 1, 18);
+    final daily = HotBackups(app.db, clock: () => now);
+    daily.configure(plan(count: 2));
+    now = DateTime.utc(2027, 1, 1, 19);
+    await daily.check();
+    final good = File(p.join(backups, (await daily.list()).single['fileName']));
+    now = now.add(const Duration(days: 1));
+    final running = daily.check();
+    final receipt = app.db.getMeta('hot_backup_schedule');
+    await running;
+    final path = p.join(backups, (await daily.list()).first['fileName']);
+    await daily.close();
+    // Damage an unrelated data page while leaving server_meta readable.
+    final copy = sqlite3.open(path);
+    late final int at;
+    try {
+      copy.execute(
+          'CREATE TABLE synthetic(n); INSERT INTO synthetic VALUES(1); PRAGMA wal_checkpoint(TRUNCATE);');
+      final page = copy
+          .select("SELECT rootpage FROM sqlite_schema WHERE name='synthetic'")
+          .single[0] as int;
+      at = (page - 1) * (copy.select('PRAGMA page_size').single[0] as int);
+    } finally {
+      copy.dispose();
+    }
+    final file = File(path).openSync(mode: FileMode.append);
+    try {
+      file.setPositionSync(at);
+      file.writeByteSync(255);
+    } finally {
+      file.closeSync();
+    }
+    app.db.setMeta('hot_backup_schedule', receipt);
+    now = now.add(const Duration(seconds: 3));
+    final resumed = HotBackups(app.db, clock: () => now);
+    addTearDown(resumed.close);
+    await resumed.check();
+    expect(resumed.schedule['last']['state'], 'success');
+    final latest = (await resumed.list()).first;
+    expect(latest['createdAtMs'], now.millisecondsSinceEpoch);
+    expect(good.existsSync(), isTrue);
+  });
+
   test('only a bound owner Web visit can list, configure and delete', () async {
     await start();
     final device = await app.auth
@@ -145,7 +236,6 @@ void main() {
       {'utcOffsetMinutes': -721},
       {'utcOffsetMinutes': 841},
       {'maxCount': 0},
-      {'maxCount': 366},
       {'maxCount': 3.5},
       {'revision': null},
     ]) {
@@ -170,8 +260,8 @@ void main() {
     await start();
     expect((await request('GET', 'backups'))['schedule'], saved);
     final disabled = await request('PUT', 'backups/schedule',
-        body: plan(revision: 1, enabled: false, count: 365));
-    expect(disabled, plan(revision: 2, enabled: false, count: 365));
+        body: plan(revision: 1, enabled: false, count: 730));
+    expect(disabled, plan(revision: 2, enabled: false, count: 730));
   });
 
   test('shows legacy and manual snapshots and deletes only one exact file',
@@ -376,6 +466,7 @@ void main() {
     expect(jsonDecode(app.db.getMeta('hot_backup_schedule')), saved);
     expect(await daily.list(), isEmpty);
     app.db.db.execute('DROP TRIGGER reject_reservation');
+    now = now.add(const Duration(minutes: 1));
     await daily.check();
     expect(daily.schedule['last']['state'], 'success');
     expect(await daily.list(), hasLength(1));
@@ -391,7 +482,8 @@ void main() {
     expect((await daily.list()).single['type'], 'manual');
   });
 
-  test('manual overlap is reported as busy and no second job is queued',
+  test(
+      'manual overlap defers one scheduled backup and the manual copy survives',
       () async {
     var now = DateTime.utc(2021, 1, 1, 18);
     final daily = HotBackups(app.db, clock: () => now);
@@ -404,6 +496,119 @@ void main() {
     await manual;
     await daily.check();
     expect((await daily.list()).single['type'], 'manual');
+    now = DateTime.fromMillisecondsSinceEpoch(daily.schedule['nextRunMs'],
+        isUtc: true);
+    await Future.wait([daily.check(), daily.check()]);
+    expect(daily.schedule['last']['state'], 'success');
+    expect((await daily.list()).map((b) => b['type']), ['scheduled', 'manual']);
+    expect(daily.schedule.containsKey('dueAtMs'), false);
+  });
+
+  test(
+      'a failed copy survives restart, retries progressively, and can be disabled',
+      () async {
+    var now = DateTime.utc(2021, 1, 1, 18);
+    var daily = HotBackups(app.db, clock: () => now);
+    addTearDown(() => daily.close());
+    daily.configure(plan());
+    final blocker = File(backups)..writeAsStringSync('reserved');
+    now = DateTime.utc(2021, 1, 1, 19);
+    await daily.check();
+    expect(daily.schedule['last']['state'], 'failed');
+    final due = daily.schedule['dueAtMs'];
+    expect(daily.schedule['nextRunMs'], due + 60000);
+    await daily.close();
+    daily = HotBackups(app.db, clock: () => now);
+    now = now.add(const Duration(minutes: 1));
+    await daily.check();
+    expect(daily.schedule['nextRunMs'], due + 180000);
+    expect(blocker.readAsStringSync(), 'reserved');
+    blocker.deleteSync();
+    now = now.add(const Duration(minutes: 2));
+    await daily.check();
+    expect((await daily.list()).single['type'], 'scheduled');
+    final manual = daily.create();
+    now = now.add(const Duration(days: 1));
+    await daily.check();
+    await manual;
+    expect(daily.schedule['last']['state'], 'busy');
+    daily.configure(plan(enabled: false, revision: 1));
+    now = now.add(const Duration(days: 2));
+    await daily.check();
+    expect(await daily.list(), hasLength(2));
+    expect(daily.schedule.containsKey('dueAtMs'), false);
+  });
+
+  test('a published database survives a lost receipt and is not republished',
+      () async {
+    var now = DateTime.utc(2021, 1, 1, 18);
+    var daily = HotBackups(app.db, clock: () => now);
+    addTearDown(() => daily.close());
+    daily.configure(plan());
+    app.db.db.execute(r'''
+      CREATE TEMP TRIGGER reject_saved BEFORE INSERT ON server_meta
+      WHEN NEW.key = 'hot_backup_schedule' AND json_extract(NEW.value,'$.last.state')='success'
+      BEGIN SELECT RAISE(ABORT,'storage full'); END;
+    ''');
+    now = DateTime.utc(2021, 1, 1, 19);
+    await daily.check();
+    final name = (await daily.list()).single['fileName'];
+    expect(daily.schedule['last']['state'], 'failed');
+    app.db.db.execute('DROP TRIGGER reject_saved');
+    await daily.close();
+    now = now.add(const Duration(minutes: 1));
+    daily = HotBackups(app.db, clock: () => now);
+    await daily.check();
+    expect((await daily.list()).single['fileName'], name);
+    expect(daily.schedule['last']['state'], 'success');
+  });
+
+  test('after a longer outage a lost receipt never satisfies a later day',
+      () async {
+    var now = DateTime.utc(2021, 1, 1, 18);
+    var daily = HotBackups(app.db, clock: () => now);
+    addTearDown(() => daily.close());
+    daily.configure(plan());
+    now = DateTime.utc(2021, 1, 1, 19);
+    await daily.check();
+    final name = (await daily.list()).single['fileName'];
+    await daily.close();
+    app.db.setMeta(
+        'hot_backup_schedule',
+        jsonEncode({
+          ...daily.schedule,
+          'snapshotName': name,
+          'last': {'state': 'running', 'atMs': now.millisecondsSinceEpoch},
+          'nextRunMs': now.millisecondsSinceEpoch,
+          'dueAtMs': now.millisecondsSinceEpoch,
+        }));
+    now = now.add(const Duration(days: 7));
+    daily = HotBackups(app.db, clock: () => now);
+    await daily.check();
+    expect(
+        (await daily.list()).first['createdAtMs'], now.millisecondsSinceEpoch);
+    expect(daily.schedule['last']['state'], 'success');
+    expect(daily.schedule.containsKey('snapshotName'), false);
+  });
+
+  test('turning off a running backup keeps that copy but cancels future slots',
+      () async {
+    var now = DateTime.utc(2021, 1, 1, 18);
+    final daily = HotBackups(app.db, clock: () => now);
+    addTearDown(daily.close);
+    daily.configure(plan());
+    now = DateTime.utc(2021, 1, 1, 19);
+    final pass = daily.check();
+    expect(daily.schedule['last']['state'], 'running');
+    daily.configure(plan(enabled: false, revision: 1));
+    await pass;
+    expect(daily.schedule['last']['state'], 'success');
+    expect(daily.schedule['enabled'], false);
+    expect(daily.schedule.containsKey('nextRunMs'), false);
+    expect(daily.schedule.containsKey('dueAtMs'), false);
+    now = now.add(const Duration(days: 7));
+    await daily.check();
+    expect(await daily.list(), hasLength(1));
   });
 
   test(

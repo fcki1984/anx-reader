@@ -31,8 +31,9 @@ class LocalSemantic {
   /// share one CPU worker, with the same cancellation and idle timeout.
   Future<List<Uint8List>> encode(List<String> texts,
       {bool query = false, Future<void>? abort}) async {
-    final raw =
-        await _request({'encode': texts, 'asQuery': query}, abort: abort);
+    final raw = await _request(
+        {'encode': texts, 'asQuery': query, 'progress': true},
+        abort: abort);
     final width = model == 'bge' ? 512 : 384;
     if (raw.length != texts.length)
       throw const FormatException('Invalid batch size');
@@ -106,11 +107,15 @@ class LocalSemantic {
       input.writeln(jsonEncode(payload));
       final output = _out!;
       await input.flush();
-      if (cancelled ||
-          !await output.moveNext().timeout(const Duration(minutes: 4)) ||
-          cancelled) {
-        throw StateError('Encoder stopped');
-      }
+      // A long query may span many model windows. Limit stalled work,
+      // not the total duration of a request that is still making progress.
+      do {
+        if (cancelled ||
+            !await output.moveNext().timeout(const Duration(minutes: 4)) ||
+            cancelled) {
+          throw StateError('Encoder stopped');
+        }
+      } while (output.current == 'progress');
       final result = jsonDecode(output.current) as List;
       _expiry = Timer(const Duration(minutes: 5), _stop);
       return result;

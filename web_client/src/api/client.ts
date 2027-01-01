@@ -83,10 +83,12 @@ export class ApiError extends Error {
   }
 }
 
-export function checkUploadSize(file: File, book = true) {
-  const max = book && /\.txt$/i.test(file.name) ? 32 * 1024 ** 2 : 2 * 1024 ** 3;
-  if (!file.size) throw new ApiError(400, 'invalid_book', '文件为空。');
-  if (file.size > max) throw new ApiError(413, 'file_too_large', '文件过大。');
+export function checkUploadSize(file: File) {
+  if (file.size === 0) throw new ApiError(400, 'invalid_book', '文件为空。');
+  if (file.size > Number.MAX_SAFE_INTEGER)
+    throw new ApiError(400, 'upload_size_unrepresentable', '文件过大，浏览器无法精确核对大小。');
+  if (!Number.isSafeInteger(file.size) || file.size < 0)
+    throw new ApiError(400, 'invalid_size', '浏览器无法准确读取文件大小。');
 }
 
 let serverOffsetMs = 0;
@@ -238,7 +240,26 @@ export function comicPageUrl(bookKey: string, index: number): string {
 
 const readingScope = () => currentLibrary && libraryStorageKey('reading.' + connectionEpoch());
 export const readingCache = readingState(readingScope);
-export const outbox = readingOutbox(readingScope, requestJson, readingCache.confirm);
+// Outbox transactions also check connectionEpoch. Recovery compares the
+// stable identity across visits before inspecting any pre-disconnect tail.
+export const outbox = readingOutbox(
+  () => currentLibrary && chatDevice && libraryStorageKey('reading.' + chatDevice),
+  requestJson,
+  readingCache.confirm,
+);
+
+function saveChapter(key: string, file?: string, position?: string, title?: string) {
+  if (file && position && title?.trim())
+    cloudState.setItem(key, JSON.stringify({ file, position, title: title.trim() }));
+}
+
+export function recoverReading() {
+  return outbox.recover(({ key, body }) => {
+    if (typeof body?.fileSha256 === 'string' && typeof body.lastReadPosition === 'string' &&
+        typeof body.chapterTitle === 'string')
+      saveChapter(chapterKey(key), body.fileSha256, body.lastReadPosition, body.chapterTitle);
+  });
+}
 
 function validateSession(value: Pick<AuthMe, 'libraryId' | 'generation' | 'deviceId'>) {
   if (![value?.libraryId, value?.generation, value?.deviceId].every((id) => typeof id === 'string' && id.trim())) {
@@ -304,6 +325,7 @@ export const api = {
       signal: AbortSignal.timeout(20000),
     });
     if (result?.ok !== true) throw new ApiError(502, 'invalid_session_response', '退出登录未确认。');
+    outbox.clearInterrupted();
     currentLibrary = undefined;
     chatDevice = undefined;
     forgetChatParts();
@@ -438,10 +460,8 @@ export const api = {
     const confirmed = await outbox.updateProgress(bookKey, {
       ...payload, readAt: new Date(Date.now() + serverOffsetMs).toISOString(),
     });
-    const title = payload.chapterTitle?.trim().slice(0, 256);
-    if (!confirmed || !file || !title || !payload.lastReadPosition ||
-        scope !== readingScope() || openedFiles.get(key) !== file) return;
-    cloudState.setItem(key, JSON.stringify({ file, position: payload.lastReadPosition, title }));
+    if (confirmed && scope === readingScope() && openedFiles.get(key) === file)
+      saveChapter(key, file, payload.lastReadPosition, payload.chapterTitle);
   },
 
   addReadingTime: (bookKey: string, payload: { deltaSeconds: number; date: string; fileSha256?: string }) =>
@@ -604,7 +624,7 @@ export const api = {
     requestJson<{ kind: string; items: CloudAssetItem[] }>(`/api/assets/${kind}`),
 
   uploadAsset: async (kind: 'font' | 'bgimg', file: File) => {
-    checkUploadSize(file, false);
+    checkUploadSize(file);
     return requestJson<CloudAssetItem>(`/api/assets/${kind}`, {
       method: 'POST',
       headers: {

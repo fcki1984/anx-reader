@@ -195,6 +195,9 @@ class CloudDatabase {
     if (!db.select('PRAGMA table_info(notes)').any((c) => c['name'] == 'ai_reply_json')) {
       db.execute('ALTER TABLE notes ADD COLUMN ai_reply_json TEXT');
     }
+    if (!db.select('PRAGMA table_info(web_import_results)').any((c) => c['name'] == 'error_code')) {
+      db.execute('ALTER TABLE web_import_results ADD COLUMN error_code TEXT');
+    }
     final ocrColumns = db.select('PRAGMA table_info(pdf_ocr_work)');
     if (!ocrColumns.any((c) => c['name'] == 'text_revision')) {
       db.execute("ALTER TABLE pdf_ocr_work ADD COLUMN text_revision TEXT NOT NULL DEFAULT ''");
@@ -2271,7 +2274,7 @@ class CloudDatabase {
           final versions = ThoughtVersions.fromJson(entry.value as Map);
           if (versions.heads.isEmpty) throw const FormatException();
           for (final raw in versions.heads.values) {
-            ReadingRecord.validate(kind, entry.key, raw);
+            ReadingRecord.validate(kind, entry.key, raw, longCatalog: true);
           }
         } on Object {
           throw const InvalidReadingRecord();

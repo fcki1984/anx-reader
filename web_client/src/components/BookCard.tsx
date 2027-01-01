@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { BookOpen, MoreHorizontal, RotateCcw, Trash2 } from 'lucide-react';
 import { bookCoverUrl } from '../api/client';
 import type { CloudBook } from '../api/types';
-import { pageLabel, shelfPercent } from '../utils/shelf';
+import { pageLabel, shelfPercent, shelfProgressLabel } from '../utils/shelf';
 
 export function formatDuration(seconds: number): string {
   if (!seconds || seconds <= 0) return '暂无时长记录';
@@ -113,7 +113,9 @@ export function BookCard({
 }: BookCardProps) {
   const pct = shelfPercent(book);
   const shown = tags.slice(0, list ? 2 : 1);
-  const description = list || display?.webShelfGridDescription === true ? book.description?.trim() : '';
+  // A two-line preview should never lay out every paragraph of a long book description.
+  const description = list || display?.webShelfGridDescription === true
+    ? book.description?.trimStart().slice(0, 512).replace(/[\uD800-\uDBFF]$/, '').trimEnd() : '';
   const manual = selected != null;
   const open = () => {
     if (!book.isDeleted || manual) onOpen(book);
@@ -187,10 +189,9 @@ export function BookCard({
           <span className="min-w-0 text-xs opacity-75 [overflow-wrap:anywhere]">
             <span className="text-[10px] uppercase">{book.format}</span>{' '}
             {book.isDeleted
-              ? '剩余 ' + book.daysLeft + ' 天'
+              ? book.daysLeft == null ? '待核对恢复期限' : '剩余 ' + book.daysLeft + ' 天'
               : (list ? pageLabel(book) : '') +
-                pct +
-                '%' +
+                shelfProgressLabel(book) +
                 (list ? ' · ' + formatDuration(book.totalReadingSeconds) : '')}
           </span>
           {!manual && (

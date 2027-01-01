@@ -167,6 +167,16 @@ class FtsSearchService {
     required this.blobStore,
   }) {
     _initialize();
+    if (db.getMeta('fts_fb2_stream').isEmpty) {
+      // Retry only entries blocked by the old byte and structural limits,
+      // and only on the next explicit or scheduled indexing request.
+      db.db.execute('''
+        DELETE FROM fts_boundaries WHERE book_key IN (
+          SELECT book_key FROM fts_extraction_errors WHERE reason='fb2Limit'
+        )
+      ''');
+      db.setMeta('fts_fb2_stream', '1');
+    }
     if (db.getMeta('fts_metadata_version') != '2') {
       // Older metadata omitted chapter-only bookmarks. Keep unrelated
       // published entries and their ranking intact during the upgrade.
@@ -1569,6 +1579,7 @@ class FtsSearchService {
   Future<Map<String, dynamic>> reindexLibrary(
       {bool force = false,
       String? bookKey,
+      bool Function()? active,
       Map<String, String>? selection}) async {
     if (_library != null) {
       if (!_selectedBuild &&
@@ -1579,16 +1590,16 @@ class FtsSearchService {
         return {...report, ...getStatus()};
       }
       await _library;
-      if (_closed) return getStatus();
+      if (_closed || active?.call() == false) return getStatus();
       return reindexLibrary(
-          force: force, bookKey: bookKey, selection: selection);
+          force: force, bookKey: bookKey, selection: selection, active: active);
     }
     _forcing = force;
     _selectedBuild = selection != null;
     _buildingBook = bookKey;
     _error = false;
     _keywordTask.start();
-    final report = await (_library = _scan(force, bookKey, selection)
+    final report = await (_library = _scan(force, bookKey, selection, active)
         .whenComplete(_keywordTask.finish)
         .whenComplete(() => _library = null));
     return {...report, ...getStatus()};
@@ -1607,8 +1618,8 @@ class FtsSearchService {
         selection.length;
   }
 
-  Future<Map<String, dynamic>> _scan(
-      bool force, String? bookKey, Map<String, String>? selection) async {
+  Future<Map<String, dynamic>> _scan(bool force, String? bookKey,
+      Map<String, String>? selection, bool Function()? active) async {
     final books = db.db.select('''
       SELECT b.book_key,b.file_sha256,e.reason FROM books b
       JOIN blobs bl ON bl.sha256=b.file_sha256
@@ -1623,7 +1634,7 @@ class FtsSearchService {
     ]);
     var processed = 0, readable = 0, passages = 0;
     for (final b in books) {
-      if (_closed) break;
+      if (_closed || active?.call() == false) break;
       final key = b['book_key'] as String, sha = b['file_sha256'] as String;
       if (selection != null && selection[key] != sha) continue;
       try {
@@ -1655,7 +1666,7 @@ class FtsSearchService {
         _error = true;
       }
     }
-    if (bookKey == null && selection == null) {
+    if (bookKey == null && selection == null && active?.call() != false) {
       if (force && !_closed) await db.writeTxn(_queueAllMetadata);
       await syncMetadataIndex();
     }
@@ -1670,6 +1681,7 @@ class FtsSearchService {
   static String _extractionReason(String code) => switch (code) {
         'unavailable' => '找不到原件，请补齐原件后再试。',
         'pdfLimit' => 'PDF 单页文字超出提取工具的输出容量。',
+        'fb2Unavailable' => '本地 FB2 解析程序不可用，请检查服务端程序和可用资源。',
         'fb2Limit' => 'FB2 文档超出解压或 XML 解析容量。',
         'epubLimit' => '部分章节缺失或超出可安全解压的容量。',
         'kindle' => '无法转换 Kindle 原件，请检查文件是否有保护、损坏或超过转换工具的资源容量。',

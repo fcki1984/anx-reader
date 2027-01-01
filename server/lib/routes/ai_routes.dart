@@ -3275,8 +3275,6 @@ class AiAndServicesRoutes {
         sample is! String ||
         method.trim().isEmpty ||
         sample.trim().isEmpty ||
-        method.length > 8000 ||
-        sample.length > 8000 ||
         body.keys.any((key) => !{'method', 'sample', 'target'}.contains(key))) {
       return jsonError(400, 'bad_trial', '请检查技能指令和试用样例。');
     }
@@ -3310,6 +3308,8 @@ class AiAndServicesRoutes {
               ?.trim();
       if (answer == null || answer.isEmpty) throw const FormatException();
       return jsonOk({'answer': answer});
+    } on ModelInputTooLarge {
+      return jsonError(400, 'context_limit', '技能指令、样例和输出超出当前模型窗口，请调整样例或模型设置。');
     } catch (_) {
       return jsonError(502, 'trial_failed', '未能完成试用，请检查模型后重试。');
     }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { AiCitation } from '../api/types';
+import { citationIndex } from './replyBlocks';
 import { createPortal } from 'react-dom';
 import { ChartNoAxesCombined, X } from 'lucide-react';
 import { authChangeKey, libraryChangeEvent, requestJson } from '../api/client';
@@ -22,13 +23,14 @@ export function ReadingVisualization(props: Props) {
   if (!view || typeof view.title !== 'string' || typeof view.text !== 'string') return null;
   const { sessionId, revision, position, citations } = props;
   const ids = Array.isArray(view.sources)
-    ? [...new Set(view.sources.slice(0, 64).filter((n) => Number.isSafeInteger(n) && n > 0))]
+    ? [...new Set(view.sources.filter((n) => Number.isSafeInteger(n) && n > 0))]
     : [];
   // A model can name evidence numbers, never supply their targets or excerpts.
+  const byIndex = citationIndex(citations);
   const sources = ids.length ? (
     <ul className="space-y-2 py-1 text-sm">
       {ids.map((id) => {
-        const source = citations?.find((c) => c.index === id);
+        const source = byIndex.get(id);
         return (
           <li key={id}>
             [{id}]{' '}
@@ -44,8 +46,8 @@ export function ReadingVisualization(props: Props) {
       key={JSON.stringify([sessionId, revision, position, props.viewIndex, view.available === true])}
       sources={sources}
       {...props}
-      title={view.title.slice(0, 160)}
-      text={view.text.slice(0, 4096)}
+      title={view.title}
+      text={view.text}
       available={view.available === true}
     />
   );
@@ -185,7 +187,7 @@ function Viewer({
         setReady(true);
         window.clearTimeout(timer);
       }
-      if (active && data.state === 'draft' && typeof data.text === 'string' && data.text.length <= 16000)
+      if (active && data.state === 'draft' && typeof data.text === 'string')
         setDraft((previous) => previous || data.text.trim());
     }
     window.addEventListener('message', receive);
@@ -202,7 +204,7 @@ function Viewer({
             typeof p.channel !== 'string' ||
             !p.channel ||
             typeof p.document !== 'string' ||
-            p.document.length > 1024 * 1024
+            !p.document
           )
             return fail();
           channel = p.channel;

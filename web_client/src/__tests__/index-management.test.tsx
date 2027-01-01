@@ -359,7 +359,11 @@ it('explains full but unequal coverage, excluded comics and independent PDF chec
     { ...ready, bookKey: 'mobi', format: 'mobi', title: '河边的树', semantic: 'unsupported' },
     ...Array.from({ length: 17 }, (_, i) => ({ ...comic, title: '合成漫画 ' + i, bookKey: 'comic-' + i })),
   ];
-  const { el, close, click, start, keyword, semantic } = await fixture(manual, { selected: 'e5', books, tasks: [] });
+  const { el, close, click, start, keyword, semantic } = await fixture(manual, {
+    selected: 'e5',
+    books,
+    tasks: [],
+  });
   try {
     expect(el.textContent).toContain('关键词 81 / 81 本');
     expect(el.textContent).toContain('语义 80 / 80 本');
@@ -415,11 +419,22 @@ it('lists every keyword-only edition, omits unavailable files and keeps pending 
 
 it('offers a manual update for old boundaries and distinguishes source text from encoded segments', async () => {
   const { el, close, button, click, keyword, semantic } = await fixture(manual, {
-    selected: 'e5', tasks: [], books: [
+    selected: 'e5',
+    tasks: [],
+    books: [
       { ...update, keywords: 'current', boundaryGaps: true, semantic: 'current' },
       { ...update, bookKey: 'legacy', keywords: 'limited', boundaryGaps: true, semantic: 'limited' },
-      { ...update, bookKey: 'short', format: 'mobi', keywords: 'limited', semantic: 'limited',
-        passages: 25, done: 3, total: 14, reason: '章节资源无法读取。' },
+      {
+        ...update,
+        bookKey: 'short',
+        format: 'mobi',
+        keywords: 'limited',
+        semantic: 'limited',
+        passages: 25,
+        done: 3,
+        total: 14,
+        reason: '章节资源无法读取。',
+      },
     ],
   });
   try {
@@ -432,5 +447,26 @@ it('offers a manual update for old boundaries and distinguishes source text from
     await click(button('更新关键词（2）'));
     expect(keyword).toHaveBeenCalledWith({ key: 'sha', legacy: 'sha' });
     expect(semantic).not.toHaveBeenCalled();
-  } finally { close(); }
+  } finally {
+    close();
+  }
+});
+
+it('displays the next recovery attempt without the browser starting a build', async () => {
+  const { el, start, save, close } = await fixture({
+    ...manual,
+    enabled: true,
+    revision: 1,
+    last: { mode: 'keywords', state: 'busy', atMs: Date.now() },
+    dueAtMs: Date.now() - 10000,
+    nextRunMs: Date.now() + 10000,
+  });
+  try {
+    expect(el.textContent).toContain('待补建 · 下次尝试');
+    expect(el.textContent).toContain('等待补建');
+    expect(start).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  } finally {
+    close();
+  }
 });

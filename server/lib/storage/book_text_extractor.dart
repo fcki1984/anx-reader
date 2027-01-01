@@ -5,11 +5,10 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
-import 'package:charset/charset.dart' show Charset;
 import 'package:path/path.dart' as p;
 import 'package:xml/xml.dart';
-import 'package:xml/xml_events.dart';
 
+import 'fb2_document.dart';
 import 'pdf_corrections.dart';
 import 'pdf_tools.dart';
 
@@ -93,13 +92,13 @@ abstract final class BookTextExtractor {
     void limit() {
       limited = true;
       onLimit?.call();
-      onError?.call(fb2 ? 'fb2Limit' : 'epubLimit');
+      onError?.call('epubLimit');
     }
 
     Directory? converted;
     try {
       if (fb2) {
-        for (final passage in _fb2(file, limit)) {
+        await for (final passage in _fb2(file)) {
           yield passage;
         }
         return;
@@ -125,6 +124,8 @@ abstract final class BookTextExtractor {
           yield _plainPassage(chunk, index++, total);
         }
       }
+    } on Fb2Unavailable {
+      onError?.call('fb2Unavailable');
     } on FileSystemException {
       onError?.call('read');
     } on Exception {
@@ -240,196 +241,35 @@ abstract final class BookTextExtractor {
     return file.readBytes();
   }
 
-  // A single FB2 XML document can include every image as base64. Cap both
-  // its source and expansion separately from the retained passage text.
-  static const _maxFb2Bytes = 16 << 20;
-
-  static List<int> _fb2Bytes(File file, void Function()? onLimit) {
-    Never tooLarge() {
-      onLimit?.call();
-      throw const FormatException('FB2 document too large');
-    }
-
-    final input = InputFileStream(file.path);
-    try {
-      final zipped = input.length >= 4 && input.readUint32() == 0x04034b50;
-      input.position = 0;
-      if (!zipped) {
-        if (input.length > _maxFb2Bytes) tooLarge();
-        return input.toUint8List();
+  static Stream<ExtractedPassage> _fb2(File file) async* {
+    var section = -1, total = 0;
+    var title = '';
+    var chunks = _PlainChunks();
+    ExtractedPassage passage(_TextChunk part, {bool last = false}) => ExtractedPassage(
+        chapter: title.isEmpty ? '第 ${section + 1} 节' : title,
+        // The reader constructs section XHTML in memory. An XML offset
+        // is not a CFI into that generated document.
+        locator: '',
+        body: last ? part.body.trimRight() : part.body,
+        continuesPrevious: part.continuesPrevious,
+        sectionIndex: section,
+        sectionTotal: total);
+    await for (final row in Fb2Document.sections(file)) {
+      if (section != row.index) {
+        for (final part in chunks.finish()) {
+          yield passage(part, last: true);
+        }
+        chunks = _PlainChunks();
+        section = row.index;
+        total = row.total;
+        title = row.title;
       }
-      // Match Foliate's first .fb2, including mixed case and its fallback to
-      // the first item in older packages. Never unpack sibling files.
-      final directory = ZipDirectory();
-      ZipFileHeader? selected;
-      var count = 0;
-      for (final entry
-          in directory.headers(input, verify: true, files: false)) {
-        if (++count > 100000 ||
-            directory.centralDirectorySize > 32 << 20 ||
-            directory.totalCentralDirectoryEntries > 100000) tooLarge();
-        selected ??= entry;
-        if (entry.filename.toLowerCase().endsWith('.fb2')) {
-          selected = entry;
-          break;
-        }
-      }
-      if (selected == null) throw const FormatException('Missing FB2');
-      if (selected.compressedSize > _maxFb2Bytes ||
-          selected.uncompressedSize > _maxFb2Bytes) tooLarge();
-      return _zipBytes(input, selected);
-    } finally {
-      input.closeSync();
-    }
-  }
-
-  static Iterable<ExtractedPassage> _fb2(
-      File file, void Function()? onLimit) sync* {
-    final bytes = _fb2Bytes(file, onLimit);
-    final prefix = utf8.decode(bytes.take(512).toList(), allowMalformed: true);
-    final name = RegExp(
-            r'''^\s*<\?xml\s+[^?]*?\bencoding\s*=\s*["']([^"']+)["']''',
-            caseSensitive: false)
-        .firstMatch(prefix)
-        ?.group(1);
-    final codec = Charset.getByName(name ?? 'utf-8');
-    if (codec == null) throw const FormatException('Unknown FB2 encoding');
-    final xml = codec.decode(bytes);
-    // Foliate treats the first body as linear reading order. Other bodies
-    // are supplemental notes. Parse events instead of building a second DOM.
-    const allowed = {
-      'section',
-      'title',
-      'subtitle',
-      'p',
-      'epigraph',
-      'cite',
-      'empty-line',
-      'poem',
-      'stanza',
-      'v',
-      'text-author',
-      'date',
-      'table',
-      'tr',
-      'td',
-      'th',
-      'strong',
-      'emphasis',
-      'style',
-      'a',
-      'strikethrough',
-      'sub',
-      'sup',
-      'code'
-    };
-    const blocks = {
-      'p',
-      'v',
-      'subtitle',
-      'text-author',
-      'date',
-      'td',
-      'th',
-      'empty-line'
-    };
-    final sections = <(String, String)>[];
-    final titles = [''];
-    final text = StringBuffer(), heading = StringBuffer();
-    var depth = 0, skip = 0, events = 0;
-    var active = false, seen = false, inTitle = false;
-
-    void flush() {
-      final body = text.toString().trim();
-      text.clear();
-      if (body.isEmpty) return;
-      sections.add((titles.last, body));
-    }
-
-    for (final event
-        in parseEvents(xml, validateNesting: true, validateDocument: true)) {
-      if (++events > 500000 || sections.length >= 10000 || depth > 128) {
-        onLimit?.call();
-        throw const FormatException('FB2 structure too large');
-      }
-      if (event is XmlDoctypeEvent) throw const FormatException('FB2 DTD');
-      if (event is XmlStartElementEvent) {
-        final tag = event.localName;
-        if (depth == 0 && tag != 'FictionBook') throw const FormatException();
-        if (depth == 1 && tag == 'body' && !seen) {
-          seen = true;
-          active = !event.isSelfClosing &&
-              !event.attributes.any((a) =>
-                  a.localName == 'name' &&
-                  const {'notes', 'comments'}.contains(a.value.toLowerCase()));
-        }
-        if (event.isSelfClosing) {
-          if (active && skip == 0 && blocks.contains(tag)) text.writeln();
-          continue;
-        }
-        depth++;
-        if (depth > 2 && active && skip == 0) {
-          if (!allowed.contains(tag)) {
-            skip = depth;
-          } else if (tag == 'section') {
-            flush();
-            titles.add(titles.last);
-          } else if (tag == 'title') {
-            heading.clear();
-            inTitle = true;
-          }
-        }
-      } else if (event is XmlEndElementEvent) {
-        final tag = event.localName;
-        if (skip != 0) {
-          if (skip == depth) skip = 0;
-        } else if (active) {
-          if (depth == 2) {
-            flush();
-            active = false;
-          } else if (tag == 'section') {
-            flush();
-            titles.removeLast();
-          } else if (tag == 'title') {
-            final title =
-                heading.toString().trim().replaceAll(RegExp(r'\s+'), ' ');
-            if (title.isNotEmpty) titles.last = title;
-            inTitle = false;
-          } else if (blocks.contains(tag)) {
-            if (!inTitle || heading.length < 256)
-              (inTitle ? heading : text).writeln();
-          }
-        }
-        depth--;
-      } else if (active && skip == 0) {
-        final value = switch (event) {
-          XmlTextEvent() => event.value,
-          XmlCDATAEvent() => event.value,
-          _ => '',
-        };
-        if (value.isEmpty) continue;
-        if (inTitle) {
-          if (heading.length < 256)
-            heading.write(value.substring(
-                0, math.min(value.length, 256 - heading.length)));
-        } else {
-          text.write(value);
-        }
+      for (final part in chunks.add(row.text)) {
+        yield passage(part);
       }
     }
-    for (var i = 0; i < sections.length; i++) {
-      final (title, body) = sections[i];
-      for (final chunk in _splitChunks(body, chunkChars)) {
-        yield ExtractedPassage(
-            chapter: title.isEmpty ? '第 ${i + 1} 节' : title,
-            // The reader constructs section XHTML in memory. An XML offset
-            // is not a CFI into that generated document.
-            locator: '',
-            body: chunk.body,
-            continuesPrevious: chunk.continuesPrevious,
-            sectionIndex: i,
-            sectionTotal: sections.length);
-      }
+    for (final part in chunks.finish()) {
+      yield passage(part, last: true);
     }
   }
 

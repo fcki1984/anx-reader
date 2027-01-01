@@ -152,6 +152,15 @@ try {
       Object.assign(book, row, { progressHlc: 'v' + ++book.serverSeq, progressUpdateTimeIso: row.readAt });
       return route.fulfill({ json: book });
     }
+    // Local lookup by edition only. Other AI and translation requests are unexpected.
+    if (path === '/api/ai/passage-discussions' && req.method() === 'GET') {
+      const params = url.searchParams;
+      const source = [book].find(b => b.bookKey === params.get('bookKey'));
+      if (!source || source.fileSha256 !== params.get('fileSha256') ||
+          [...params.keys()].some(k => !['bookKey', 'fileSha256', 'page'].includes(k)))
+        errors.push('Invalid local discussion lookup');
+      return route.fulfill({ json: { questions: [] } });
+    }
     if (path.startsWith('/api/ai/') || path.startsWith('/api/translate/')) errors.push(path);
     return route.fulfill({
       json: { payload: {}, values: {}, conflicts: [], items: [], notes: [], themes: [], groups: [], tags: [], books: [] },

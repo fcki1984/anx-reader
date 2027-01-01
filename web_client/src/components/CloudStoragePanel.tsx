@@ -1,9 +1,9 @@
-import { cloudState } from '../api/cloudState';
+import { cloudState, saveIssues } from '../api/cloudState';
 import { onReaderStateChange } from '../reader/readerState';
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, libraryStorageKey, requestJson } from '../api/client';
-import { speechLimit, speechLimitChanged, speechLimitKey, speechLimits } from '../reader/speechMemory';
+import { parseCacheLimit, speechLimit, speechLimitChanged, speechLimitKey, speechLimits } from '../reader/speechMemory';
 
 type Size = { bytes: number; count: number };
 type BookSize = Size & { bookKey: string; title: string; author: string; format: string };
@@ -31,9 +31,77 @@ const button = 'shrink-0 rounded-full border px-3 py-1.5 text-xs disabled:opacit
 const row = 'flex flex-wrap items-center justify-between gap-2';
 const select = 'rounded-lg border bg-[var(--anx-surface)] p-2 text-sm';
 
+function CacheLimit({ label, unit, value, presets, disabled, change }: {
+  label: string;
+  unit: string;
+  value: number;
+  presets: number[];
+  disabled: boolean;
+  change: (next: number) => void;
+}) {
+  const [draft, setDraft] = useState<string>();
+  const custom = draft !== undefined;
+  const next = custom ? parseCacheLimit(draft) : undefined;
+  const apply = (n: number) => {
+    setDraft(undefined);
+    if (!disabled && n !== value) change(n);
+  };
+  return (
+    <div className={row}>
+      <strong>{label}</strong>
+      <select
+        className={select + ' min-w-0 max-w-full'}
+        aria-label={label}
+        value={custom ? 'custom' : value}
+        disabled={disabled}
+        onChange={(e) => {
+          if (e.target.value === 'custom') setDraft(String(value));
+          else apply(Number(e.target.value));
+        }}
+      >
+        {[...new Set([...presets, value])].map((n) => (
+          <option key={n} value={n}>{n ? n + ' ' + unit : '停止缓存'}</option>
+        ))}
+        <option value="custom">自定义…</option>
+      </select>
+      {custom && (
+        <div className="w-full space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              aria-label={'自定义' + label}
+              className={select + ' min-w-0 flex-1'}
+              inputMode="numeric"
+              autoFocus
+              disabled={disabled}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === 'Enter' && next !== undefined) apply(next);
+                if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  setDraft(undefined);
+                }
+              }}
+            />
+            <span>{unit}</span>
+            <button type="button" className={button} disabled={disabled || next === undefined}
+              onClick={() => next !== undefined && apply(next)}>应用</button>
+            <button type="button" className={button} onClick={() => setDraft(undefined)}>取消</button>
+          </div>
+          <p className="text-xs opacity-75">
+            {next === undefined ? '请输入能精确保存的非负整数。' : '输入 0 并确认后停止缓存。'}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function CloudStoragePanel() {
   const [open, setOpen] = useState(false);
   const [audio, setAudio] = useState(speechLimit);
+  const [savingAudio, setSavingAudio] = useState(false);
   const [audioError, setAudioError] = useState(false);
   const [search, setSearch] = useState('');
   const [display, setDisplay] = useState(20);
@@ -124,36 +192,28 @@ export function CloudStoragePanel() {
               按登记文件去重，含回收站保留文件。附图按编码文本计算，译文缓存含原文，均已计入数据库。清理后空间可复用，文件大小可能不变。
             </p>
             <section className="space-y-3 border-t pt-3">
-              <label className={row}>
-                <strong>全库译文缓存上限</strong>
-                <select
-                  aria-label="全库译文缓存上限"
-                  className={select}
-                  value={cache.limit}
-                  disabled={busy}
-                  onChange={(e) => {
-                    const limit = Number(e.target.value);
-                    if (
-                      limit < cache.limit &&
-                      !confirm(
-                        (limit === 0
-                          ? '停止缓存并清除全库已有译文？'
-                          : '将全库译文缓存降至 ' + limit + ' 条？超出部分按最近使用时间淘汰。') +
-                          '\n再次翻译可能产生费用。书籍、笔记和译名表会保留。',
-                      )
+              <CacheLimit
+                key={cache.limit}
+                label="全库译文缓存上限"
+                unit="条"
+                presets={limits}
+                value={cache.limit}
+                disabled={busy}
+                change={(limit) => {
+                  if (
+                    limit < cache.limit &&
+                    !confirm(
+                      (limit === 0
+                        ? '停止缓存并清除全库已有译文？'
+                        : '将全库译文缓存降至 ' + limit + ' 条？超出部分按最近使用时间淘汰。') +
+                        '\n再次翻译可能产生费用。书籍、笔记和译名表会保留。',
                     )
-                      return;
-                    setNotice('');
-                    edit.mutate({ limit, previous: cache.limit });
-                  }}
-                >
-                  {[...new Set([...limits, cache.limit])].map((n) => (
-                    <option key={n} value={n}>
-                      {n ? n + ' 条' : '停止缓存'}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  )
+                    return;
+                  setNotice('');
+                  edit.mutate({ limit, previous: cache.limit });
+                }}
+              />
               <p className="text-xs opacity-75">
                 {cache.limit ? '达到上限后，优先保留最近使用的译文。' : '停用后仍可主动翻译。'}
                 所有连接本库的设备共用此上限。重新翻译可能产生费用。
@@ -219,45 +279,38 @@ export function CloudStoragePanel() {
           </>
         )}
         <section className="space-y-2 border-t pt-3">
-          <label className={row}>
-            <strong>浏览器音频缓存上限</strong>
-            <select
-              className={select}
-              aria-label="浏览器音频缓存上限"
-              value={audio}
-              onChange={(e) => {
-                const next = Number(e.target.value);
-                if (
-                  next < audio &&
-                  !confirm(
-                    (next === 0
-                      ? '停止缓存并清除本库正在朗读的音频缓存？'
-                      : '把音频上限降至 ' + next + ' MiB 并清除超出部分？') +
-                      '\n新上限适用于此云库的所有浏览器，再次合成可能产生费用。',
-                  )
-                )
-                  return;
-                try {
-                  cloudState.setItem(speechLimitKey(), e.target.value);
-                  window.dispatchEvent(new Event(speechLimitChanged));
-                  setAudio(next);
-                  setAudioError(false);
-                } catch {
-                  setAudioError(true);
-                }
-              }}
-            >
-              {speechLimits.map((n) => (
-                <option key={n} value={n}>
-                  {n ? n + ' MiB' : '停止缓存'}
-                </option>
-              ))}
-            </select>
-          </label>
+          <CacheLimit
+            key={audio}
+            label="浏览器音频缓存上限"
+            unit="MiB"
+            presets={speechLimits}
+            value={audio}
+            disabled={savingAudio}
+            change={async (next) => {
+              if (next < audio && !confirm(
+                (next === 0
+                  ? '停止缓存并清除本库正在朗读的音频缓存？'
+                  : '把音频上限降至 ' + next + ' MiB 并清除超出部分？') +
+                '\n新上限适用于此云库的所有浏览器，再次合成可能产生费用。',
+              )) return;
+              setSavingAudio(true);
+              try {
+                cloudState.setItem(speechLimitKey(), String(next));
+                await cloudState.flush(true);
+                if (saveIssues().some((issue) => issue.key === 'speech.cacheMiB')) throw Error();
+                window.dispatchEvent(new Event(speechLimitChanged));
+                setAudio(speechLimit());
+                setAudioError(false);
+              } catch {
+                setAudioError(true);
+              } finally {
+                setSavingAudio(false);
+              }
+            }}
+          />
           {audioError && <p role="alert">未能将音频缓存上限保存到云库。</p>}
           <p className="text-xs opacity-75">
-            在线朗读最多暂存 64
-            段。音频只留在当前朗读面板的内存中，可在面板清除，关闭面板后自动释放。缓存上限随云库保存。
+            在线朗读按上限暂存音频，优先保留最近播放的内容。音频只留在朗读面板的内存中，可手动清除，关闭面板后自动释放。缓存上限随云库保存。
           </p>
         </section>
       </div>

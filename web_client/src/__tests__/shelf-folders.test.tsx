@@ -11,8 +11,9 @@ import { BookDetail, TaxonEditor, saveOrder } from '../components/ShelfDialogs';
 import { folderKeys, lastReadTime, orderedBooks, root, shelfCells, shelfFolders } from '../utils/shelf';
 
 vi.mock('../theme/ThemeContext', () => ({ useAnxTheme: () => ({ prefs: {}, reduceMotion: false }) }));
+const shelfPrefs = vi.hoisted(() => ({ values: {} as Record<string, unknown> }));
 vi.mock('../theme/sharedPreferences', () => ({
-  useSharedPreferences: () => ({ checked: true, ready: true, values: {}, conflicts: [] }),
+  useSharedPreferences: () => ({ checked: true, ready: true, values: shelfPrefs.values, conflicts: [] }),
 }));
 vi.mock('../components/ShelfImport', () => ({ useShelfImport: () => ({}) }));
 vi.mock('../components/BookReadingHistory', () => ({ BookReadingHistory: () => null }));
@@ -134,7 +135,7 @@ it('pages 72 cells in the rendered grid and selects every result including unren
   const cells = () => [...host.querySelectorAll<HTMLElement>('[data-folder],[data-book]')];
   expect(cells()).toHaveLength(72);
   expect(cells().slice(0, 3).map((el) => el.dataset.book ?? el.dataset.folder)).toEqual(['A', 'BookOnly', 'Both']);
-  expect(host.querySelector('section h2')?.textContent).toBe('A');
+  expect(host.querySelector('[data-recent-book]')).toBeNull(); // Visits alone have no saved position.
   await click('书架管理');
   expect(host.querySelector('details')?.textContent).not.toContain('ComicOnly');
   expect(host.querySelector('details')?.textContent).toContain('未归类空文件夹');
@@ -302,4 +303,47 @@ it.each(['epub', 'cbz'])('opens %s details directly and keeps cancellation and b
   await click('批量整理');
   expect(card.querySelector('[title="书籍详情"]')).toBeNull();
   expect(host.textContent).toContain('移至回收站');
+});
+
+it('separates recent books from comics, including books in folders but excluding finished and unavailable books', async () => {
+  const started = (key: string, day: number, format = 'epub', group = root) => ({
+    ...book(key, group, format, '2026-03-0' + day + 'T12:00:00Z'),
+    readingPercentage: .001,
+  });
+  const { host, click } = await render(<BookshelfPage />, [
+    started('earlier', 1), started('recent', 4, 'epub', 'BookOnly'), started('comic-1', 3, 'cbz'),
+    started('comic-2', 5, 'cbz'), { ...started('finished', 9), readingPercentage: 1 },
+    { ...started('missing', 8), hasFile: false }, { ...started('almost', 2), readingPercentage: .999 },
+    { ...started('opened', 7), readingPercentage: 0 },
+  ]);
+  const keys = () => [...host.querySelectorAll<HTMLElement>('[data-recent-book]')].map((e) => e.dataset.recentBook);
+  expect(keys()).toEqual(['recent', 'almost', 'earlier']);
+  expect(host.querySelector('[data-recent-book="earlier"]')?.textContent).toContain('<1%');
+  await click('漫画');
+  expect(keys()).toEqual(['comic-2', 'comic-1']);
+  await click('书籍');
+  await act(async () => host.querySelector<HTMLElement>('[data-folder="BookOnly"]')!.click());
+  expect(keys()).toEqual([]);
+  await click('返回书架');
+  expect(keys()).toEqual(['recent', 'almost', 'earlier']);
+  await click('回收站');
+  expect(keys()).toEqual([]);
+});
+
+it('keeps recent reading ordered by the last visit in list view and hides it while filtering', async () => {
+  shelfPrefs.values = { bookshelfListView: true, sortField: 'title', sortOrder: 'ascending' };
+  try {
+    const { host, click } = await render(<BookshelfPage />, [
+      { ...book('A', root, 'epub', '2026-01-01'), readingPercentage: .2 },
+      { ...book('Z', root, 'epub', '2026-03-01'), readingPercentage: .98 },
+    ], []);
+    expect(host.querySelector('[data-book]')?.getAttribute('data-book')).toBe('A');
+    expect(host.querySelector('[data-recent-book]')?.getAttribute('data-recent-book')).toBe('Z');
+    await click('书架管理');
+    await click('在读');
+    expect(host.querySelector('[data-recent-book]')).toBeNull();
+    expect(host.querySelectorAll('[data-book]')).toHaveLength(2);
+  } finally {
+    shelfPrefs.values = {};
+  }
 });

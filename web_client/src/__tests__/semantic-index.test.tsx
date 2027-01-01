@@ -94,3 +94,30 @@ it('connects to the pinned model source only after a separate confirmation', asy
     client.clear();
   }
 });
+
+it('keeps a paused model visible without starting a background job', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const client = new QueryClient(),
+    el = document.createElement('div'),
+    root = createRoot(el);
+  const paused = { ...status(0), paused: true };
+  vi.spyOn(api, 'semanticStatus').mockResolvedValue(paused);
+  const change = vi.spyOn(api, 'changeSemantic').mockResolvedValue(paused);
+  try {
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <SemanticIndex />
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(el.textContent).toContain('语义索引已暂停，定时任务也会跳过');
+    expect(change).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+  }
+});

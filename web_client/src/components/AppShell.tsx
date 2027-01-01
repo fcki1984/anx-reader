@@ -42,21 +42,18 @@ export function AppShell() {
     { to: '/settings', label: '设置', icon: Settings },
   ];
 
-  const searchButton = (
-    <div key="search" className="anx-search-group">
-      {pathname !== '/' && <button
-        type="button"
-        data-testid="global-search-btn"
-        className="anx-search"
-        title="全库搜索 (Ctrl+K)"
-        aria-label="全库搜索"
-        onClick={() => setSearchOpen(true)}
-      >
-        <Search size={22} />
-        <span>搜索</span>
-      </button>}
-      {!narrow && <ReadingAlert home />}
-    </div>
+  const searchButton = pathname !== '/' && (
+    <button
+      type="button"
+      data-testid="global-search-btn"
+      className="anx-search"
+      title="全库搜索 (Ctrl+K)"
+      aria-label="全库搜索"
+      onClick={() => setSearchOpen(true)}
+    >
+      <Search size={22} />
+      {!narrow && <span>搜索</span>}
+    </button>
   );
   const autoHide = prefs.autoHideBottomBar && pathname !== '/ai';
   return (
@@ -69,12 +66,6 @@ export function AppShell() {
         {!narrow && searchButton}
         {items.map(({ to, label, icon: Icon }) => (
           <React.Fragment key={to}>
-            {narrow && pathname !== '/' && to === '/settings' && (
-              <>
-                <ReadingAlert />
-                {searchButton}
-              </>
-            )}
             {embedded && to === '/' && (!nativeManagement || pathname === '/') ? (
               <button type="button" className="anx-nav-item" aria-label="返回客户端书架"
                 onClick={() => void leaveNativeHost()}>
@@ -90,6 +81,7 @@ export function AppShell() {
             </NavLink>}
           </React.Fragment>
         ))}
+        {!narrow && <div className="anx-cloud-status"><ReadingAlert home /></div>}
       </nav>
       <main
         className="min-w-0 flex-1 overflow-hidden"
@@ -116,6 +108,13 @@ export function AppShell() {
       >
         <Outlet />
       </main>
+      {narrow && pathname !== '/' && (
+        <header className="anx-page-actions shrink-0 border-b border-[var(--anx-outline-variant)] px-3">
+          <span className="mr-auto text-sm font-semibold">Anx Reader</span>
+          {searchButton}
+          <ReadingAlert home />
+        </header>
+      )}
       <GlobalSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
       <ImportReportDialog />
     </div>

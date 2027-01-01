@@ -108,7 +108,11 @@ export class SectionProgress {
     // get index of and fraction in section based on total fraction
     getSection(fraction) {
         if (fraction <= 0) return [0, 0]
-        if (fraction >= 1) return [this.sizes.length - 1, 1]
+        if (fraction >= 1) {
+            let index = this.sizes.length - 1
+            while (index > 0 && !this.sizes[index]) index--
+            return [index, 1]
+        }
         fraction = fraction + Number.EPSILON
         const { sizeTotal } = this
         let index = this.sectionFractions.findIndex(x => x > fraction) - 1

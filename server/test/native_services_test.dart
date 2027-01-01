@@ -284,18 +284,22 @@ void main() {
         409);
     expect((await attempt({'sessionId': 'not-a-session'})).statusCode, 400);
     expect((await attempt({'method': ' '})).statusCode, 400);
-    expect((await attempt({'sample': 'x' * 8001})).statusCode, 400);
+    final tooLarge = await attempt({'sample': '例' * 100000});
+    expect(tooLarge.statusCode, 400);
+    expect(tooLarge.body, contains('context_limit'));
     expect(calls, isEmpty);
     probeReply =
         '{"choices":[{"message":{"content":"<think>private</think>Answer<followups>again?</followups>"}}]}';
-    final result = await attempt();
-    expect(result.statusCode, 200);
+    final method = '方法' * 5000 + '指令尾';
+    final sample = '样例' * 5000 + '样例尾';
+    final result = await attempt({'method': method, 'sample': sample});
+    expect(result.statusCode, 200, reason: result.body);
     expect(jsonDecode(result.body)['answer'], 'Answer');
     final request = calls.single.body;
     expect(request['tools'], isNull);
     expect(request['messages'], hasLength(2));
     expect(jsonDecode(request['messages'].last['content']),
-        {'body': 'Synthetic instructions', 'request': 'Example only'});
+        {'body': method, 'request': sample});
     probeReply = '{"choices":[{"message":{"content":"<think>private"}}]}';
     expect((await attempt()).statusCode, 502);
   });

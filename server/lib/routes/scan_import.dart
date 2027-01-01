@@ -28,9 +28,6 @@ class ScanImport {
           .hasMatch(name) &&
       BookImporter.supported(name);
 
-  static int _limit(String name) =>
-      name.toLowerCase().endsWith('.txt') ? maxTextUploadBytes : maxUploadBytes;
-
   bool get _ready =>
       FileSystemEntity.typeSync(_root.path, followLinks: false) ==
       FileSystemEntityType.directory;
@@ -65,7 +62,7 @@ class ScanImport {
         if (stat.type != FileSystemEntityType.file) continue;
         final status = stat.size == 0
             ? 'empty'
-            : stat.size > _limit(name)
+            : stat.size > maxUploadBytes
                 ? 'too_large'
                 : DateTime.now().difference(stat.modified).inSeconds < 2
                     ? 'writing'
@@ -105,8 +102,17 @@ class ScanImport {
 
     Stream<List<int>> read() async* {
       final size = verify().size;
-      yield* checkedUpload(file.openRead(),
-          limit: _limit(name), expected: size);
+      try {
+        yield* checkedUpload(file.openRead(),
+            limit: maxUploadBytes, expected: size);
+      } on FileSystemException {
+        verify();
+        throw const UploadFailure(
+            503, 'inbox_read_failed', 'Cannot read the selected file.');
+      } on UploadFailure {
+        verify();
+        rethrow;
+      }
       // The importer has not promoted its private temporary copy yet.
       verify();
     }

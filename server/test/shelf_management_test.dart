@@ -157,7 +157,8 @@ void main() {
     final key = comicKey(1);
     final original = app.db.getBook(key)!.record;
     final destination =
-        data(await post('groups', {'name': '新文件夹', 'shelf': 'comic'}))['groupKey'] as String;
+        data(await post('groups', {'name': '新文件夹', 'shelf': 'comic'}))[
+            'groupKey'] as String;
     expect(destination, isNot(original.groupKey));
     Future<Map> upload() async {
       final response = await http.post(
@@ -371,13 +372,15 @@ void main() {
         await File('${inbox.path}/big.txt').open(mode: FileMode.write);
     await large.truncate((32 << 20) + 1);
     await large.close();
+    await File('${inbox.path}/big.txt')
+        .setLastModified(DateTime.now().subtract(const Duration(minutes: 1)));
     await File('${inbox.path}/busy.txt').writeAsString('not finished');
     final entries = await scan();
     expect(entries.keys,
         unorderedEquals(['A.CBZ', 'empty.txt', 'big.txt', 'busy.txt']));
     expect(entries['busy.txt']['status'], 'writing');
     expect(entries['empty.txt']['status'], 'empty');
-    expect(entries['big.txt']['status'], 'too_large');
+    expect(entries['big.txt']['status'], 'ready');
     final item = entries['A.CBZ'];
     final other =
         await app.auth.issueDeviceToken(deviceName: 'B', platform: 'web');

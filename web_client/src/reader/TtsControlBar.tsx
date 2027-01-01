@@ -101,19 +101,13 @@ export function TtsControlBar({
   const [state, setState] = useState<'idle' | 'playing' | 'paused' | 'retry'>('idle');
   const native = useNativeHost();
   const hostPlayer = useRef<NativeSpeech | null>(null);
-  const betweenSentences = useRef<number | undefined>(undefined);
   function narrate(value: boolean) {
-    window.clearTimeout(betweenSentences.current);
     if (!narrating || narrating.current === value) return;
     narrating.current = value;
     window.dispatchEvent(new Event('anx:native-narrating'));
   }
   function sentenceEnded(host: NativeSpeech) {
-    // Don't lose a whole series of short sentences under the reading clock's
-    // five-second threshold. A stall, manual pause or stop ends the interval.
-    if (host === hostPlayer.current && narrating?.current) {
-      betweenSentences.current = window.setTimeout(() => narrate(false), 500);
-    }
+    if (host === hostPlayer.current) narrate(false);
   }
   const [sentence, setSentence] = useState('');
   const [sampleText, setSampleText] = useState('在安静的午后，翻开一本喜欢的书。');

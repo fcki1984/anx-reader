@@ -7,7 +7,6 @@ import { reportConnectionLoss, resumeCloud } from '../api/cloudConnection';
 import {
   availableUploads,
   chunkSize,
-  chunkThreshold,
   stopUploads,
   uploadSlot,
   UploadTask,
@@ -235,16 +234,18 @@ it('shares three slots across files, drops queued aborted work, and releases eve
   expect(start).toHaveBeenCalledTimes(4);
 });
 
-it('validates the 2 GiB and TXT limits before opening a resumable task', async () => {
+it('rejects invalid and inexact byte counts before opening a resumable task', async () => {
   const open = vi.fn();
   vi.stubGlobal('fetch', open);
   for (const [name, size] of [
-    ['大.epub', 2 ** 31 + 1],
-    ['大.txt', chunkThreshold + 1],
+    ['大.epub', Number.MAX_SAFE_INTEGER + 1],
+    ['大.txt', -1],
   ] as const) {
     const file = { name, size } as File;
     const task = new UploadTask(file, target);
-    await expect(task.send(file, signal(), vi.fn())).rejects.toMatchObject({ status: 413 });
+    await expect(task.send(file, signal(), vi.fn())).rejects.toMatchObject({
+      code: size > Number.MAX_SAFE_INTEGER ? 'upload_size_unrepresentable' : 'invalid_size',
+    });
   }
   expect(open).not.toHaveBeenCalled();
 });
@@ -270,11 +271,11 @@ it('retries the same small-file ID if an interrupted direct stream disappears du
   expect(result.bookKey).toBe('accepted');
 });
 
-it('opens a logical 2 GiB selection only in 8 MiB slices and aborts in-flight parts without committing', async () => {
+it('opens a selection beyond 2 GiB only in 8 MiB slices and aborts in-flight parts without committing', async () => {
   const file = fileFrom([zeroes]);
-  Object.defineProperty(file, 'size', { value: 2 ** 31 });
+  Object.defineProperty(file, 'size', { value: 2 ** 31 + chunkSize });
   const piece = file.slice(0, chunkSize);
-  // Model 256 reads of the same block without allocating or hashing 2 GiB in CI.
+  // Model 257 reads of the same block without allocating or hashing 2 GiB in CI.
   const read = vi.spyOn(piece, 'arrayBuffer').mockResolvedValue(new ArrayBuffer(chunkSize));
   vi.spyOn(crypto.subtle, 'digest').mockResolvedValue(new ArrayBuffer(32));
   const whole = vi.spyOn(file, 'arrayBuffer').mockRejectedValue(new Error('whole file was copied'));
@@ -509,27 +510,25 @@ it('does not count a malformed 2xx or a receipt for a different repair book as i
   await expect(task.send(file, signal(), vi.fn())).rejects.toMatchObject({ code: 'invalid_receipt' });
 });
 
-it('stops polling a stuck assembly and rechecks it later without a second commit', async () => {
+it('continues checking a long assembly past two minutes without a second commit', async () => {
   const file = fileFrom([new Uint8Array([33])]);
   const task = new UploadTask(file, target);
   const received = [{ index: 0, sha256: hash(new Uint8Array([33])) }];
   let now = Date.now(),
     commits = 0,
-    done = false;
+    checks = 0;
   vi.spyOn(Date, 'now').mockImplementation(() => now);
   vi.spyOn(client, 'uploadFile').mockResolvedValue(manifest(task, 'uploading', received));
   vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
     if (init.method === 'PUT') return Response.json(manifest(task));
     if (path.endsWith('/commit')) commits++;
-    if (init.method === 'GET') now += 121000;
+    if (init.method === 'GET') { now += 121000; checks++; }
     return Response.json(
-      done
+      checks === 2
         ? { ...manifest(task, 'completed', received), result: { bookKey: 'accepted' } }
         : manifest(task, 'processing', received),
     );
   });
-  await expect(task.send(file, signal(), vi.fn())).rejects.toMatchObject({ code: 'upload_pending' });
-  done = true;
   const receipt = await task.send(file, signal(), vi.fn());
   expect(receipt.result).toEqual({ bookKey: 'accepted' });
   expect(commits).toBe(1);

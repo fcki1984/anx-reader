@@ -298,6 +298,7 @@ export interface IndexPlan {
 
 export interface IndexSchedule extends IndexPlan {
   nextRunMs?: number;
+  dueAtMs?: number;
   last?: {
     atMs: number;
     mode: IndexPlan['mode'];

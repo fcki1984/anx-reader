@@ -311,21 +311,25 @@ void main() {
       'custom roles and skills retain no old private instructions in proposals',
       () async {
     for (final kind in ['role', 'skill']) {
+      final name = '导读' * 80 + '名尾';
+      final body = '修改内容' * 2500 + '尾';
       final args = {
         'kind': kind,
-        'name': '导读',
+        'name': name,
         'action': 'create',
         'instructions': '私人原文'
       };
-      await apply((await draft('companion_catalog', args)).single);
+      final proposed = (await draft('companion_catalog', args)).single;
+      expect(records('${kind}s'), isEmpty);
+      await apply(proposed);
       final update = (await draft('companion_catalog',
-              {...args, 'action': 'edit', 'instructions': '修改内容'}))
+              {...args, 'action': 'edit', 'instructions': body}))
           .single;
       expect(jsonEncode(update), isNot(contains('私人原文')));
       await apply(update);
-      expect(records('${kind}s').values.single['body'], '修改内容');
+      expect(records('${kind}s').values.single['body'], body);
       await apply((await draft('companion_catalog',
-              {'kind': kind, 'action': 'delete', 'name': '导读'}))
+              {'kind': kind, 'action': 'delete', 'name': name}))
           .single);
       expect(records('${kind}s'), isEmpty);
     }

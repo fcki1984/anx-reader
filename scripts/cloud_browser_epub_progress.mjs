@@ -1,6 +1,6 @@
 // Disposable browser profiles + intercepted API. No library, account or model required.
 import assert from 'node:assert/strict';
-import { epub } from './cloud_browser_epub_fixture.mjs';
+import { epub, makeEpub } from './cloud_browser_epub_fixture.mjs';
 import { createMockState } from './cloud_browser_mock_state.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -43,7 +43,7 @@ function commit({ lastReadPosition, readingPercentage, readAt }, device = 'A') {
   });
   return { seq, progressHlc, lastReadPosition, readingPercentage };
 }
-const visits = [];
+const visits = [], reads = [];
 let releaseVisit,
   releaseTurn,
   shelfRequests = 0;
@@ -72,7 +72,7 @@ try {
     args: ['--disable-gpu', '--no-sandbox'],
   });
   console.log('Chromium', browser.version());
-  async function open(id, width, height) {
+  async function open(id, width, height, { file = epub, pageTurnStyle } = {}) {
     const page = await browser.newPage({ viewport: { width, height }, reducedMotion: 'reduce' });
     page.setDefaultTimeout(10000);
     page.on('pageerror', (e) => {
@@ -95,8 +95,10 @@ try {
       if (origin !== new URL(url).origin) return route.abort();
       if (!pathname.startsWith('/api/')) return route.continue();
       if (pathname === '/api/web/state') return mockState(route);
+      if (pageTurnStyle && pathname === '/api/preferences/values/reading')
+        return route.fulfill({ json: { values: { pageTurnStyle }, conflicts: [] } });
       if (pathname.endsWith('/test.epub'))
-        return route.fulfill({ contentType: 'application/epub+zip', body: epub });
+        return route.fulfill({ contentType: 'application/epub+zip', body: file });
       if (pathname === '/api/auth/me')
         return route.fulfill({ json: { deviceId: id, libraryId: 'demo', generation: '1' } });
       if (id === 'recent' && pathname === '/api/books') {
@@ -110,7 +112,10 @@ try {
         };
         return route.fulfill({ json: { latestSeq: book.serverSeq, books: [previous, book] } });
       }
-      if (pathname === '/api/books/test') return route.fulfill({ json: book });
+      if (pathname === '/api/books/test') {
+        reads.push({ id, version: book.progressHlc, writes: writes.length });
+        return route.fulfill({ json: book });
+      }
       if (pathname === '/api/books/test/opened') {
         const payload = req.postDataJSON();
         assert.equal(payload.fileSha256, 'edition');
@@ -162,7 +167,7 @@ try {
     });
     if (id === 'recent') {
       await page.goto(new URL(url).origin);
-      await page.getByRole('heading', { name: 'Previous', exact: true }).waitFor();
+      await page.locator('[data-recent-book]').first().locator('strong').filter({ hasText: 'Previous' }).waitFor();
       await page.getByLabel('打开Progress', { exact: true }).click();
     } else await page.goto(url);
     await ready(page);
@@ -195,15 +200,16 @@ try {
     return position(page);
   };
   const progress = () => writes.filter((row) => row.lastReadPosition);
+  book.readingPercentage = 0.001; // Already started, with an earlier timestamp than Previous.
   const recent = await open('recent', 1080, 758);
   const oldVersion = book.progressHlc;
   await recent.getByLabel('返回书架').click();
-  await recent.getByRole('heading', { name: 'Previous', exact: true }).waitFor();
+  await recent.locator('[data-recent-book]').first().locator('strong').filter({ hasText: 'Previous' }).waitFor();
   assert.deepEqual(await pending(recent), []);
   assert.equal(progress().length, 0);
   assert.equal(book.progressHlc, oldVersion);
   releaseVisit();
-  await recent.getByRole('heading', { name: 'Progress', exact: true }).waitFor();
+  await recent.locator('[data-recent-book]').first().locator('strong').filter({ hasText: 'Progress' }).waitFor();
   assert.equal(await recent.locator('[data-book]').first().getAttribute('data-book'), 'test');
   assert.deepEqual(await pending(recent), []);
   assert.equal(shelfRequests, 1, 'opening and closing does not refetch the whole bookshelf');
@@ -211,12 +217,12 @@ try {
   console.log(
     'PASS warm shelf and resume card update only after the visit receipt, no extra list or position write',
   );
-  await recent.getByRole('button', { name: '立即续读' }).click();
+  await recent.getByRole('button', { name: '立即续读《Progress》' }).click();
   await ready(recent);
   const warmTurn = await next(recent);
   const pct = Math.round(warmTurn.readingPercentage * 100) + '%';
   await recent.getByLabel('返回书架').click();
-  const heading = recent.getByRole('heading', { name: 'Progress', exact: true });
+  const heading = recent.locator('[data-recent-book]').first().locator('strong').filter({ hasText: 'Progress' });
   await heading.waitFor();
   assert.deepEqual(await pending(recent), []);
   assert.equal(await heading.locator('..').getByText('已读 ' + pct, { exact: false }).count(), 0);
@@ -230,6 +236,7 @@ try {
   assert.equal(shelfRequests, 1, 'a page turn receipt does not refetch the whole bookshelf');
   assert.equal(visits.filter((v) => v.id === 'recent').length, 2);
   await recent.close();
+  book.readingPercentage = 0;
   console.log(
     'PASS exact location and percentage only after the delayed receipt, one list total',
   );
@@ -301,6 +308,8 @@ try {
       },
       { seq, loc: receipt },
     );
+    // The toolbar may have auto-hidden after the previous location change.
+    await page.getByRole('button', { name: '显示阅读工具栏', exact: true }).focus();
     await warning(page).waitFor();
     const rows = (await pending(page)).filter((r) => r.kind === 'progress');
     assert.equal(rows.length, 1);
@@ -327,6 +336,9 @@ try {
   await remote(b, far);
   await b.evaluate(() => window.dispatchEvent(new Event('pagehide')));
   assert.equal(progress().length, 1);
+  // Return from the simulated pagehide before interacting again. A page
+  // left in the back-forward cache cannot receive an active reading turn.
+  await b.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
   await choose(b, 'cloud');
   await delay(1800);
   assert(await visible(b, far));
@@ -351,6 +363,7 @@ try {
     'PASS SSE waits for choice, cloud and return do not echo, local keeps exact CFI and percentage',
   );
 
+  const baseVersion = book.progressHlc;
   const turned = await next(b);
   await b.context().setOffline(true);
   await b.locator('iframe').waitFor({ state: 'detached' });
@@ -359,16 +372,24 @@ try {
   assert.deepEqual(await pending(b), []);
   assert.equal(progress().length, 2);
   assert.notEqual(book.lastReadPosition, turned.lastReadPosition);
+  await b.getByText(/重连后将核对并补记/).waitFor();
+  const priorReads = reads.length;
   await b.context().setOffline(false);
   await ready(b);
-  assert(await visible(b, original));
-  assert.equal(progress().length, 2);
+  assert(await visible(b, turned));
+  assert.equal(progress().length, 3);
+  const resumed = progress().at(-1);
+  assert.equal(resumed.baseProgressHlc, baseVersion);
+  assert(reads.slice(priorReads).some(r => r.id === 'B' && r.version === baseVersion &&
+    r.writes <= writes.indexOf(resumed)), 'reconnect must fetch the current version before replay');
+  samePosition(resumed, turned);
+  samePosition(book, turned);
   assert.deepEqual(await pending(b), []);
-  console.log('PASS disconnect before debounce cancels the unsent turn and restores the cloud position');
+  console.log('PASS reconnect checks the cloud version and restores the last turn exactly once before debounce');
   await next(b);
   await b.getByLabel('返回书架').click();
   await delay(400);
-  assert.equal(progress().length, 3);
+  assert.equal(progress().length, 4);
 
   // A newer position arrives on the server while the detail query is
   // still cached and the reader is unmounted. No simulated SSE this time.
@@ -380,25 +401,25 @@ try {
   await b.getByTitle('目录与书签').click();
   await b.locator('aside').getByText('Second', { exact: true }).click();
   await delay(1800);
-  assert.equal(progress().length, 4);
+  assert.equal(progress().length, 5);
   assert(progress().at(-1).lastReadPosition.includes('/6/4!'));
   await b.locator('aside').waitFor({ state: 'hidden' });
   await b.locator('footer input').press('Home');
   await delay(1800);
-  assert.equal(progress().length, 5);
+  assert.equal(progress().length, 6);
   samePosition(progress().at(-1), await position(b));
   assert(progress().at(-1).readingPercentage < 0.01);
   await b.goto(url + '?sha=edition&cfi=' + encodeURIComponent(original.lastReadPosition));
   await ready(b);
   await delay(1800);
-  assert.equal(progress().length, 6);
+  assert.equal(progress().length, 7);
   assert.equal(progress().at(-1).lastReadPosition, original.lastReadPosition);
   console.log('PASS table of contents, progress slider, explicit CFI link');
   await b.getByTitle('排版与主题').click();
   await b.getByRole('button', { name: '滚动', exact: true }).click();
   await b.getByLabel('关闭排版').click();
   await delay(1800);
-  assert.equal(progress().length, 6, 'switching to scroll mode is not reading progress');
+  assert.equal(progress().length, 7, 'switching to scroll mode is not reading progress');
   const beforeScroll = await position(b);
   await b.mouse.move(260, 340);
   await b.mouse.wheel(0, 370);
@@ -407,15 +428,16 @@ try {
   await delay(2100);
   const scrolled = await position(b);
   assert.notEqual(beforeScroll.lastReadPosition, scrolled.lastReadPosition);
-  assert.equal(progress().length, 7);
+  assert.equal(progress().length, 8);
   samePosition(progress().at(-1), scrolled);
   console.log('PASS scroll mode reflow, wheel');
+  await b.getByRole('button', { name: '显示阅读工具栏', exact: true }).focus();
   await b.getByTitle('聚焦阅读').click();
   const focus = b.frameLocator('iframe').first().locator('#anx-reading-focus');
   await focus.locator('[data-action=sentence]').click();
   await focus.locator('[data-action=next]').click();
   await delay(1800);
-  assert.equal(progress().length, 8);
+  assert.equal(progress().length, 9);
   samePosition(progress().at(-1), await position(b));
   console.log('PASS focus next sentence');
   await b.close();
@@ -438,7 +460,7 @@ try {
   try {
     await remote(c, far, true);
     await choose(c, 'cloud');
-    assert.equal(progress().length, 8);
+    assert.equal(progress().length, 9);
   } finally {
     deliver();
   }
@@ -447,8 +469,63 @@ try {
   assert(await visible(c, far));
   await c.getByLabel('返回书架').click();
   await delay(300);
-  assert.equal(progress().length, 8);
+  assert.equal(progress().length, 9);
   console.log('PASS conflict selection during frame load without echo');
+  await c.close();
+
+  // A non-linear appendix is addressable, but not part of the reading order.
+  for (const [width, height, pageTurnStyle, lastLines] of [
+    [1200, 820, 'noAnimation', 1], [360, 670, 'scroll', 137],
+  ]) {
+    commit({ lastReadPosition: '', readingPercentage: 0 });
+    const file = makeEpub('End', '', 'Progress', { lastLines, appendix: true });
+    const p = await open('end', width, height, { file, pageTurnStyle });
+    const slider = p.locator('footer input');
+    const saved = async (complete) => {
+      await delay(1900);
+      const here = await position(p);
+      assert.equal(here.readingPercentage === 1, complete);
+      assert.equal(book.readingPercentage === 1, complete);
+      assert.equal(book.lastReadPosition, here.lastReadPosition);
+      if (!await slider.count()) await p.getByRole('button', { name: '显示阅读工具栏', exact: true }).focus();
+      assert.equal((await slider.getAttribute('aria-valuetext')) === '100%', complete);
+    };
+    await slider.press('End');
+    await saved(true);
+    assert.match(book.lastReadPosition, /\/6\/4!/);
+    await p.getByTitle('上一页 (←)').click();
+    await saved(false);
+    await next(p);
+    await saved(true);
+    if (pageTurnStyle === 'scroll') {
+      // The final pixel may not change either endpoint of the visible CFI.
+      await p.mouse.move(width / 2, height / 2);
+      await p.mouse.wheel(0, -1);
+      await saved(false);
+      await p.mouse.wheel(0, 1);
+      await saved(true);
+    }
+    await p.reload();
+    await ready(p);
+    assert.equal((await position(p)).readingPercentage, 1);
+    for (const complete of [true, false]) {
+      if (!complete) {
+        await slider.press('Home');
+        await saved(false);
+      }
+      const prior = book.readingPercentage;
+      await p.evaluate(() => document.querySelector('iframe').contentWindow.goToHref('c.xhtml'));
+      await saved(complete);
+      assert.match(book.lastReadPosition, /\/6\/6!/);
+      assert.equal(book.readingPercentage, prior);
+      await p.reload();
+      await ready(p);
+      assert.equal((await position(p)).readingPercentage, prior);
+      assert.match((await position(p)).lastReadPosition, /\/6\/6!/);
+    }
+    await p.close();
+    console.log('PASS exact final screen and non-linear appendix', width, pageTurnStyle);
+  }
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

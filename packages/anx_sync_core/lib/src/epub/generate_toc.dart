@@ -18,8 +18,10 @@ String generateNestedToc(List<Section> sections) {
     return '';
   }
 
-  final tocItems = List.generate(sections.length, (index) {
+  final tocItems = <_TocItem>[];
+  for (var index = 0; index < sections.length; index++) {
     final section = sections[index];
+    if (section.continuation) continue;
     final fallbackTitle = section.content.trim().split('\n').firstWhere(
           (line) => line.trim().isNotEmpty,
           orElse: () => 'Section ${index + 1}',
@@ -30,8 +32,8 @@ String generateNestedToc(List<Section> sections) {
 
     final level = section.level < 1 ? 1 : section.level;
 
-    return _TocItem(title: title, index: index, level: level);
-  });
+    tocItems.add(_TocItem(title: title, index: index, level: level));
+  }
 
   final positiveLevels = tocItems
       .where((item) => item.level > 0)

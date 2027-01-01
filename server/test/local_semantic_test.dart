@@ -16,7 +16,11 @@ void main() {
     await script.writeAsString("""
 import sys, json, time, os, struct, base64
 for line in sys.stdin:
-    term = json.loads(line)["encode"][0]
+    request = json.loads(line)
+    assert request["progress"]
+    term = request["encode"][0]
+    for _ in range(100 if term == "large" else 1):
+        print("progress", flush=True)
     if term == "die":
         sys.exit(1)
     if term == "wait":
@@ -36,6 +40,7 @@ for line in sys.stdin:
     await expectLater(waiting, throwsStateError);
     expect(
         (await queued.timeout(const Duration(seconds: 4))).single.length, 2048);
+    expect((await encoder.encode(['large'])).single.length, 2048);
     await expectLater(encoder.encode(['die']), throwsStateError);
     expect((await encoder.encode(['find'])).single.length, 2048);
   }, skip: Platform.isWindows ? 'Requires python3' : false);

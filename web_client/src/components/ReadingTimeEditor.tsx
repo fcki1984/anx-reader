@@ -31,6 +31,9 @@ export function ReadingTimeEditor({
   const [minutes, setMinutes] = useState(String(Math.floor(initial.seconds / 60)));
   const [seconds, setSeconds] = useState(String(initial.seconds % 60));
   const target = Number(minutes) * 60 + Number(seconds);
+  const valid = minutes !== '' && seconds !== '' && Number.isSafeInteger(target) && target > 0 &&
+    Number.isInteger(Number(minutes)) && Number(minutes) >= 0 &&
+    Number.isInteger(Number(seconds)) && Number(seconds) >= 0 && Number(seconds) < 60;
   // The target and revision belong to the same snapshot. A background
   // refresh must not silently authorize overwriting someone else's reading.
   const [snapshot] = useState(() => ({ entries, observedSeq }));
@@ -63,7 +66,7 @@ export function ReadingTimeEditor({
         className="space-y-4"
         onSubmit={(e) => {
           e.preventDefault();
-          if (changed || target > 86400 || !target || save.isPending) return;
+          if (changed || !valid || target === old || save.isPending) return;
           if (
             old &&
             !window.confirm(
@@ -105,21 +108,20 @@ export function ReadingTimeEditor({
           />
         </label>
         <p className="text-sm">当前合计 {exactDuration(old)}，保存后替换当天总时长。</p>
-        <div className="grid grid-cols-2 gap-3">
-          <label>
+        <div className="flex flex-wrap gap-3">
+          <label className="min-w-0 flex-[2_1_21ch]">
             分钟
             <input
               required
               type="number"
               min={0}
-              max={1440}
               disabled={save.isPending}
               value={minutes}
               className="anx-field"
               onChange={(e) => setMinutes(e.target.value)}
             />
           </label>
-          <label>
+          <label className="min-w-0 flex-[1_1_5.5rem]">
             秒
             <input
               required
@@ -133,8 +135,12 @@ export function ReadingTimeEditor({
             />
           </label>
         </div>
-        {(target <= 0 || target > 86400) && (
-          <p role="alert">请输入 1 秒至 24 小时。清除记录请使用删除按钮。</p>
+        {!valid && (
+          <p role="alert">
+            {target > Number.MAX_SAFE_INTEGER
+              ? '总时长超过可精确保存的范围，请减少时长。'
+              : '请填入完整分钟和 0 至 59 秒，合计至少 1 秒。清除记录请使用删除按钮。'}
+          </p>
         )}
         {save.isError && (
           <p role="alert">
@@ -148,7 +154,7 @@ export function ReadingTimeEditor({
           <button
             className="anx-save"
             data-testid="stats-save-time-btn"
-            disabled={changed || save.isPending || target <= 0 || target > 86400 || target === old}
+            disabled={changed || save.isPending || !valid || target === old}
           >
             {save.isPending ? '正在保存…' : '保存并同步'}
           </button>

@@ -1,3 +1,4 @@
+import { ReadingPausedContext, useReadingClock } from '../reader/useReadingClock';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
@@ -224,13 +225,12 @@ it('selection previews use the original and translation languages and stop on di
   expect(synth).not.toHaveBeenCalled();
 });
 
-it('bridges short sentence gaps but ends active reading during a stall or pause', async () => {
+it('ends active reading between sentences, during a stall and on pause', async () => {
   await mount();
   await click('play');
   await emit('playing');
-  await emit('ended');
   expect(narrating.current).toBe(true);
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 550)); });
+  await emit('ended');
   expect(narrating.current).toBe(false);
   await emit('playing');
   expect(narrating.current).toBe(true);
@@ -277,4 +277,50 @@ it('yields the native session to a selection and resumes only at the same senten
   } finally {
     await act(async () => result.unmount());
   }
+});
+
+it('keeps only the active book playback across settings, focus and a hidden native player', async () => {
+  let ms = 0, hidden = false;
+  vi.spyOn(performance, 'now').mockImplementation(() => ms);
+  vi.spyOn(document, 'hasFocus').mockImplementation(() => !hidden);
+  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+  const added = vi.spyOn(api, 'addReadingTime').mockResolvedValue();
+  vi.spyOn(api, 'recordReadingOpen').mockResolvedValue();
+  query.setQueryData(['servicesConfig'], { revision: 3, tts: config });
+  query.setQueryData(['preferences', 'narration'], { values: {}, conflicts: [] });
+  function Reader() {
+    useReadingClock('k', true, () => {}, narrating);
+    return <TtsControlBar bookKey="k" bridge={reader} narrating={narrating} onClose={vi.fn()} />;
+  }
+  const cover = async (paused: boolean) => act(async () => root.render(
+    <QueryClientProvider client={query}><ReadingPausedContext.Provider value={paused}>
+      <Reader />
+    </ReadingPausedContext.Provider></QueryClientProvider>,
+  ));
+  const time = () => added.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0);
+  await cover(false);
+  await ready();
+  ms += 6200;
+  await click('play');
+  await emit('playing');
+  ms += 2400;
+  await cover(true);
+  expect(time()).toBe(8);
+  ms += 22000;
+  await cover(false);
+  expect(narrating.current).toBe(true);
+  ms += 700;
+  hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  ms += 5000;
+  await emit('pause');
+  expect(time()).toBe(14);
+  ms += 70000;
+  await emit('play');
+  ms += 2000;
+  await emit('playing');
+  ms += 4000;
+  await emit('ended');
+  expect(time()).toBe(18);
+  expect(added.mock.calls.every(([key]) => key === 'k')).toBe(true);
 });

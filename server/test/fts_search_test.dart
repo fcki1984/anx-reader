@@ -1012,6 +1012,27 @@ void main() {
     expect(requests, hasLength(14));
   });
 
+  test('FB2 streaming retries former limits once without rescanning healthy books',
+      () async {
+    book('blocked', await store('fb2', utf8.encode(
+        '<FictionBook><body><section><p>原来受限</p></section></body></FictionBook>')));
+    book('current', await store('txt', utf8.encode('无需重建')));
+    await app.fts.reindexLibrary();
+    final db = app.db.db;
+    db.execute("DELETE FROM fts_passages WHERE entity_type='passage' AND book_key='blocked'");
+    db.execute("UPDATE fts_book_status SET passage_count=0 WHERE book_key='blocked'");
+    db.execute("UPDATE fts_sources SET limited=1 WHERE id='blocked' AND kind='passage'");
+    db.execute("INSERT INTO fts_extraction_errors VALUES('blocked','fb2Limit')");
+    app.db.setMeta('fts_fb2_stream', '');
+    final upgraded = FtsSearchService(db: app.db, blobStore: app.blobStore);
+    addTearDown(upgraded.close);
+    expect(upgraded.pendingBooks().map((row) => row['bookKey']), ['blocked']);
+    expect(upgraded.search(query: '原来受限'), isEmpty);
+    expect((await upgraded.reindexLibrary())['booksProcessed'], 1);
+    expect(upgraded.search(query: '原来受限').single.bookKey, 'blocked');
+    expect((await upgraded.reindexLibrary())['booksProcessed'], 0);
+  });
+
   test('FB2 v3 empty indexes are retried once without invalidating other books',
       () async {
     final raw = windows1251.encode(
@@ -1047,7 +1068,7 @@ void main() {
   });
 
   test(
-      'broken and oversize FB2 documents do not leak trailing or unrelated content',
+      'broken FB2 is never indexed and large illustrations do not hide text',
       () async {
     for (final (id, source) in [
       ('invalid', '<html><body>不应命中</body></html>'),
@@ -1071,13 +1092,13 @@ void main() {
       ('invalidZip', 'PK\x03\x04不应命中'),
       (
         'deep',
-        '<FictionBook><body>${'<section>' * 140}<p>不应命中</p>${'</section>' * 140}</body></FictionBook>'
+        '<FictionBook><body>${'<section>' * 140}<p>深处正文</p>${'</section>' * 140}</body></FictionBook>'
       ),
     ]) {
       book(id, await store('fb2', utf8.encode(source)));
     }
     final huge =
-        '<FictionBook><body><section><p>不应命中</p></section></body><binary>${'a' * (16 << 20)}</binary></FictionBook>';
+        '<FictionBook><body><section><p>大图正文</p></section></body><binary>${'a' * (16 << 20)}</binary></FictionBook>';
     book('large', await store('fb2', utf8.encode(huge)));
     book(
         'largezip',
@@ -1087,8 +1108,11 @@ void main() {
                 Archive()..addFile(ArchiveFile.string('book.fb2', huge))))));
     await app.fts.reindexLibrary();
     expect(app.fts.search(query: '不应命中'), isEmpty);
-    expect(app.fts.getStatus()['limitedBooks'], 3);
-    expect(app.fts.getStatus()['failedBooks'], 10);
+    expect(app.fts.search(query: '深处正文').single.bookKey, 'deep');
+    expect(app.fts.search(query: '大图正文').map((hit) => hit.bookKey),
+        unorderedEquals(['large', 'largezip']));
+    expect(app.fts.getStatus()['limitedBooks'], 0);
+    expect(app.fts.getStatus()['failedBooks'], 7);
     expect((await app.fts.reindexLibrary())['booksProcessed'], 0);
     book(
         'invalid',

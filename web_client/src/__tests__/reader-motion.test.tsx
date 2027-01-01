@@ -637,19 +637,19 @@ it('only notifies once after leaving when disconnected, skips normal connection 
     expect(target.textContent).toBe('');
     await render(false, true);
     await tick(500);
-    expect(target.textContent).toBe('');
+    expect(target.textContent).toBe('已连接');
     expect(icon()?.dataset.readingAlert).toBe('online');
     await render(true, false);
     await tick(5000);
     await render(false, false);
     await tick(349);
-    expect(target.textContent).toBe('');
+    expect(target.textContent).toBe('已断开');
     await tick(1);
     expect(target.textContent).toContain('正在重新连接云端');
     expect(target.querySelectorAll('[role="status"]')).toHaveLength(1);
     await tick(4000);
     await update('progress');
-    expect(target.textContent).toBe('');
+    expect(target.textContent).toBe('已断开');
     expect(icon()?.dataset.readingAlert).toBe('warning');
   } finally {
     await close();
@@ -675,7 +675,7 @@ it('does not claim the cloud is connected just because the browser regained netw
     await render(false, true);
     await tick(400);
     expect(icon()?.dataset.readingAlert).toBe('online');
-    expect(target.textContent).toBe('');
+    expect(target.textContent).toBe('已连接');
   } finally {
     network.mockRestore();
     await close();

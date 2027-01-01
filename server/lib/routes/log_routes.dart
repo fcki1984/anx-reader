@@ -35,10 +35,14 @@ class LogRoutes {
           if (body.length != 1 || body['confirm'] != true) {
             return jsonError(400, 'confirmation_required', '请先确认清空日志。');
           }
-          logs.clear();
+          await logs.clear();
         }
       }
-      return jsonOk(logs.snapshot());
+      return jsonOk(logs.snapshot(
+          before:
+              req.method == 'GET' ? req.url.queryParameters['before'] : null));
+    } on LogChanged {
+      return jsonError(409, 'logs_changed', '日志正在清空或已经更新，请刷新查看最新记录。');
     } on FormatException {
       return jsonError(400, 'invalid_log_request', '请检查日志设置。');
     } on SqliteException {

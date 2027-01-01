@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { appearancePrefs, paletteSeed } from '../theme/ThemeContext';
 import { applyThemeTokensToDom, READER_PALETTES, resolveThemeTokens } from '../theme/readerPalette';
 import { exactDuration } from '../components/ReadingTimeEditor';
-import { nearCompletion } from '../components/StatisticsDashboard';
+import { lastInProgress, nearCompletion } from '../components/StatisticsDashboard';
 import type { CloudBook } from '../api/types';
 import { modelList } from '../api/optionalModels';
 
@@ -30,6 +30,18 @@ describe('native display settings', () => {
       });
     }
   });
+  it('resumes the latest readable in-progress book regardless of shelf sorting', () => {
+    const item = (day: number, patch: Partial<CloudBook> = {}) => ({
+      bookKey: String(day), format: 'epub', readingPercentage: 0.001, hasFile: true,
+      lastReadAtIso: '2026-01-0' + day, ...patch,
+    }) as CloudBook;
+    const hidden = [
+      item(9, { hasFile: false }), item(8, { isDeleted: true }), item(7, { readingPercentage: 1 }),
+      item(6, { readingPercentage: 0, lastReadPosition: '' }), item(5, { format: 'unknown' }),
+    ];
+    expect(lastInProgress(hidden)).toBeUndefined();
+    expect(lastInProgress([...hidden, item(1), item(3), item(2)])?.bookKey).toBe('3');
+  });
   it('keeps only the five near-finished books, respecting the comic last page', () => {
     const books = [60, 92, 93, 95, 98, 59.99, 97.99].map((n) => ({
       bookKey: String(n),
@@ -43,7 +55,7 @@ describe('native display settings', () => {
       bookKey: 'comic',
       lastReadPosition: 'cbz:1:98:100:0',
     });
-    expect(nearCompletion(books).map((b) => b.bookKey)).toEqual(['comic', '97.99', '95', '93', '92']);
+    expect(nearCompletion(books).map((b) => b.bookKey)).toEqual(['98', 'comic', '97.99', '95', '93']);
   });
   it('maps all native ARGB palette seeds, both paper modes and OLED', () => {
     for (const p of Object.values(READER_PALETTES)) {

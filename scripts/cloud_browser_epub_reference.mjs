@@ -72,6 +72,7 @@ try {
       lastReadPosition: '',
       readingPercentage: 0,
       progressUpdateTimeIso: new Date(0).toISOString(),
+      progressHlc: 'initial-' + bookKey,
     }));
     if (pdf) books.push({ ...books[0], bookKey: 'pdf', format: 'pdf', title: '引文图册',
       filePath: 'cited.pdf', fileSha256: 'test-pdf' });
@@ -193,6 +194,15 @@ try {
           Object.assign(book, data, { progressUpdateTimeIso: data.readAt, progressHlc: 'test-hlc' });
           return route.fulfill({ json: book });
         }
+      }
+      // Local lookup by edition only. Other AI and translation requests are unexpected.
+      if (path === '/api/ai/passage-discussions' && req.method() === 'GET') {
+        const params = url.searchParams;
+        const source = books.find(b => b.bookKey === params.get('bookKey'));
+        if (!source || source.fileSha256 !== params.get('fileSha256') ||
+            [...params.keys()].some(k => !['bookKey', 'fileSha256', 'page'].includes(k)))
+          errors.push('Invalid local discussion lookup');
+        return route.fulfill({ json: { questions: [] } });
       }
       if (path.startsWith('/api/ai/') || path.startsWith('/api/translate/')) errors.push(path);
       return route.fulfill({
@@ -329,6 +339,51 @@ try {
       }
       if (process.env.REFERENCE_CLOCK) {
         await checkClock({ page, choose, cfi, writes, books, width });
+        await page.evaluate(() => window.dispatchEvent(new Event('pageshow')));
+        const position = await turn(0);
+        await delay(220);
+        const before = books[0].totalReadingSeconds;
+        await page.evaluate(() => {
+          window.elapsed += 4000;
+          window.dispatchEvent(new Event('offline'));
+        });
+        await page.getByText(/阅读计时已暂停/).waitFor();
+        await shot('clock-paused');
+        assert.equal(books[0].totalReadingSeconds, before);
+        assert.equal(writes.length, 0);
+        await page.evaluate(() => {
+          window.elapsed += 240000;
+          window.dispatchEvent(new Event('online'));
+        });
+        await page.getByText('断线前的阅读记录已同步。').waitFor();
+        await ready(0);
+        await shot('clock-recovered');
+        assert.equal(books[0].totalReadingSeconds, before + 4);
+        assert.equal(books[1].totalReadingSeconds ?? 0, 0);
+        assert.equal(writes.length, 1);
+        assert.equal(writes[0].baseProgressHlc, 'initial-main');
+        assert.equal(writes[0].lastReadPosition, position);
+        console.log(width, 'PASS four-second tail, last turn, no charge for four minutes disconnected');
+        const nextPosition = await turn(0);
+        await delay(220);
+        await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+        await page.getByText(/阅读计时已暂停/).waitFor();
+        books[0].progressHlc = 'another-device';
+        await page.evaluate(() => window.dispatchEvent(new Event('online')));
+        await page.getByText(/断线期间云端位置有变化/).waitFor();
+        await ready(0);
+        await revealReaderToolbar(page);
+        await page.getByRole('button', { name: /查看同步详情/ }).click();
+        const local = page.getByRole('button', { name: /使用断线前的位置/ });
+        await local.waitFor();
+        await shot('clock-conflict');
+        assert.equal(writes.length, 1, 'no overwrite before a decision');
+        await local.click();
+        await local.waitFor({ state: 'hidden' });
+        assert.equal(writes.length, 2);
+        assert.equal(writes[1].resolveProgressHlc, 'another-device');
+        assert.equal(writes[1].lastReadPosition, nextPosition);
+        console.log(width, 'PASS independent progress offered, written only after explicit choice');
         assert.deepEqual(errors, []);
         continue;
       }
@@ -781,15 +836,15 @@ async function checkClock({ page, choose, cfi, writes, books, width }) {
   assert.equal(await page.evaluate(() => window.shellInputs), 0);
   assert.equal(total(), 240);
   await advance(240000);
-  assert.equal(total(), 420, 'idle time must stop after three minutes');
+  assert.equal(total(), 480, 'quiet reading in the focused pane keeps counting');
   await turn();
   await advance(10000);
   await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
   await delay(300);
-  assert.equal(total(), 430, 'an iframe turn starts a new visit immediately after idle');
+  assert.equal(total(), 490, 'the next iframe turn must not restart or duplicate the clock');
   assert(charges.every(([book]) => book === 'main'));
   assert.equal(await cfi(0), original);
   assert.deepEqual(books.map((b) => b.lastReadPosition), positions);
   assert.deepEqual(writes, []);
-  console.log(width, 'PASS one clock, four minutes, idle cap and resume, no progress writes', charges);
+  console.log(width, 'PASS one clock, four minutes turning and four minutes still, no progress writes', charges);
 }

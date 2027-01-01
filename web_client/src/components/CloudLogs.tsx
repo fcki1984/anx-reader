@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, Trash2 } from 'lucide-react';
 import { ApiError, libraryStorageKey } from '../api/client';
@@ -24,24 +25,32 @@ const muted = 'text-[13px] leading-relaxed text-[var(--anx-on-surface-variant)]'
 
 export function CloudLogs() {
   const client = useQueryClient();
-  const queryKey = ['cloudLogs', libraryStorageKey('logs')];
+  const [history, setHistory] = useState<string[]>([]);
+  const before = history.at(-1);
+  const base = ['cloudLogs', libraryStorageKey('logs')];
+  const queryKey = [...base, before];
   const logs = useQuery({
     queryKey,
-    queryFn: ({ signal }) => maintenance.logs(signal),
+    queryFn: ({ signal }) => maintenance.logs(signal, before),
     retry: false,
     staleTime: 0,
     gcTime: 0,
-    refetchOnWindowFocus: false,
+    // A moving first page must not move the cursor while reading history.
+    refetchInterval: (q) => (!before && !q.state.error && q.state.data?.enabled ? 5000 : false),
   });
   const edit = useMutation({
     mutationFn: (action: boolean | 'clear') =>
       action === 'clear' ? maintenance.clearLogs() : maintenance.setLogging(action),
-    onSuccess: (report) => client.setQueryData(queryKey, report),
+    onSuccess: (report) => {
+      client.setQueryData([...base, undefined], report);
+      setHistory([]);
+    },
     onError: () => {
       void logs.refetch();
     },
   });
-  const report = logs.data;
+  // A deleted page or revoked visit must not keep rendering cached rows.
+  const report = logs.isError ? undefined : logs.data;
   const busy = edit.isPending || logs.isFetching;
   const error = logs.error ?? edit.error;
   const clear = () => {
@@ -69,13 +78,20 @@ export function CloudLogs() {
             />
           </label>
           <p className={muted}>
-            {report.enabled ? '已开启' : '已关闭，已有日志保留'} · 当前云库最多保留最近 {report.limit} 条。
+            {report.enabled ? '已开启' : '已关闭，已有日志保留'} ·
+            {report.total == null
+              ? ' 当前云库最多保留最近 ' + report.limit + ' 条。'
+              : ' 共 ' +
+                report.total +
+                ' 条' +
+                (report.sizeBytes ? '，约占 ' + (report.sizeBytes / 1024 / 1024).toFixed(2) + ' MiB' : '') +
+                '。保留到手动清空或恢复云库，可翻页查看。'}
             仅记录操作类别、时间、耗时、结果和故障信息，不记录书籍原文、聊天正文或密钥。
           </p>
         </>
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-medium">运行日志{report && '（' + report.entries.length + '）'}</h3>
+        <h3 className="font-medium">运行日志{report && '（本页 ' + report.entries.length + ' 条）'}</h3>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
@@ -84,7 +100,8 @@ export function CloudLogs() {
             aria-label="刷新日志"
             onClick={() => {
               edit.reset();
-              void logs.refetch();
+              if (before) setHistory([]);
+              else void logs.refetch();
             }}
           >
             <RefreshCw size={15} />
@@ -101,11 +118,15 @@ export function CloudLogs() {
           </button>
         </div>
       </div>
-      {busy && <p role="status">{edit.isPending ? '正在更新日志…' : '正在读取日志…'}</p>}
+      {(edit.isPending || logs.isLoading) && (
+        <p role="status">{edit.isPending ? '正在更新日志…' : '正在读取日志…'}</p>
+      )}
       {edit.isSuccess && !busy && (
         <p role="status">
           {edit.variables === 'clear'
-            ? '已清空运行日志。'
+            ? report?.entries.length
+              ? '此前的运行日志已清空，以下为新日志。'
+              : '已清空运行日志。'
             : report?.enabled
               ? '已开启日志。'
               : '已关闭日志。'}
@@ -113,11 +134,13 @@ export function CloudLogs() {
       )}
       {error && (
         <p role="alert">
-          {error instanceof ApiError && error.status === 403
-            ? '请使用登录当前云库的网页管理日志。'
-            : logs.isError
-              ? '无法读取最新运行日志，请检查连接后刷新。'
-              : '操作未确认，请核对日志状态后重试。'}
+          {error instanceof ApiError && error.code === 'logs_changed'
+            ? error.message
+            : error instanceof ApiError && error.status === 403
+              ? '请使用登录当前云库的网页管理日志。'
+              : logs.isError
+                ? '无法读取最新运行日志，请检查连接后刷新。'
+                : '操作未确认，请核对日志状态后重试。'}
         </p>
       )}
       {report && !logs.isError && !report.entries.length && <p className={muted}>暂无运行日志。</p>}
@@ -143,6 +166,26 @@ export function CloudLogs() {
           </li>
         ))}
       </ol>
+      {(before || report?.nextBefore) && (
+        <nav className="flex flex-wrap gap-2" aria-label="日志翻页">
+          <button
+            type="button"
+            className={button}
+            disabled={busy || !before}
+            onClick={() => setHistory(history.slice(0, -1))}
+          >
+            较新日志
+          </button>
+          <button
+            type="button"
+            className={button}
+            disabled={busy || !report?.nextBefore}
+            onClick={() => report?.nextBefore && setHistory([...history, report.nextBefore])}
+          >
+            更早日志
+          </button>
+        </nav>
+      )}
     </section>
   );
 }

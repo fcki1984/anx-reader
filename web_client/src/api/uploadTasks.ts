@@ -468,9 +468,7 @@ export class UploadTask {
 
   private async result(receipt: Receipt, signal: AbortSignal) {
     let ms = 250;
-    const until = Date.now() + 120000;
     while (receipt.state === 'processing') {
-      if (Date.now() >= until) throw new ApiError(504, 'upload_pending', '服务器还在整理，请稍后重试核对。');
       await delay(ms, signal);
       receipt = await this.read(signal);
       ms = Math.min(2500, ms * 1.5);

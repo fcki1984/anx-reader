@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { api } from '../api/client';
 import type { CloudBook, CloudNote } from '../api/types';
-import { hasTags, inShelf, manualKeys, orderedBooks, readable, shelfHome, shelfPercent, shelfStatus } from '../utils/shelf';
+import { hasTags, inShelf, manualKeys, orderedBooks, readable, shelfHome, shelfPercent, shelfProgressLabel, shelfStatus } from '../utils/shelf';
 import { discussionRows, isCategory, sortNotes } from '../utils/noteList';
 import { exportNotesAsCsv, exportNotesAsJson, exportNotesAsMarkdown } from '../utils/notesExport';
 
@@ -34,11 +34,18 @@ it('opens books for an unconfigured library and keeps comics even with no origin
   expect(selected('comic')).toEqual([items[2]]);
   expect(selected('all')).toEqual(items.slice(0, 2));
 });
-it('honours the native finish line, final comic page and unavailable books', () => {
+it('requires actual completion and keeps small positive progress or a saved location in reading', () => {
   expect(shelfStatus(book)).toBe('在读');
-  expect(shelfPercent(book)).toBe(97);
-  expect(shelfStatus({ ...book, readingPercentage: 0.98 })).toBe('已读完');
-  expect(shelfStatus({ ...book, readingPercentage: 0.02 })).toBe('未读');
+  expect(shelfPercent(book)).toBe(98);
+  expect(shelfStatus({ ...book, readingPercentage: 0.98 })).toBe('在读');
+  expect(shelfStatus({ ...book, readingPercentage: 0.02 })).toBe('在读');
+  expect(shelfStatus({ ...book, readingPercentage: 1 })).toBe('已读完');
+  expect(shelfPercent({ ...book, readingPercentage: .9999 })).toBe(99);
+  expect(shelfProgressLabel({ ...book, readingPercentage: .0001 })).toBe('<1%');
+  expect(shelfStatus({ ...book, readingPercentage: 0, lastReadPosition: 'epubcfi(/6/2)' })).toBe('在读');
+  expect(shelfStatus({ ...book, readingPercentage: 0, lastReadPosition: '  ', lastReadAtIso: '2025-01-01' })).toBe('未读');
+  expect(shelfStatus({ ...book, format: 'CBZ', lastReadPosition: '', readingPercentage: .01 })).toBe('在读');
+  expect(shelfStatus({ ...book, format: 'CBZ', lastReadPosition: '', readingPercentage: 1 })).toBe('在读');
   expect(shelfStatus({ ...book, format: 'cbz', lastReadPosition: 'cbz:1:100:100:0' })).toBe('在读');
   expect(shelfStatus({ ...book, format: 'cbz', readingPercentage: 1, lastReadPosition: 'cbz:1:100:100:0' })).toBe('已读完');
   expect(

@@ -8,7 +8,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDown,
   ArrowUp,
-  BookOpen,
   ArrowLeft,
   ArrowRight,
   Folder,
@@ -31,7 +30,8 @@ import { TrashActions, type TrashSelection } from '../components/TrashActions';
 import { api } from '../api/client';
 import type { CloudBook, CloudGroup } from '../api/types';
 import { coverWidth } from '../components/ShelfAppearance';
-import { BookCard, FolderCover, ShelfCover, formatDuration } from '../components/BookCard';
+import { RecentBooks } from '../components/RecentBooks';
+import { BookCard, FolderCover } from '../components/BookCard';
 import {
   BookDetail,
   ShelfDialog,
@@ -57,8 +57,6 @@ import {
   reorderSlots,
   readable,
   root,
-  shelfPercent,
-  pageLabel,
   shelfStatus,
   shelfHome,
   shelfViews,
@@ -181,23 +179,12 @@ export function BookshelfPage() {
   const cells = folded ? shelfCells(shown, groups) : shown;
   const selected = new Set(selection?.map((b) => b.bookKey));
   const allSelected = shown.length > 0 && shown.every((b) => selected.has(b.bookKey));
-  const resume =
-    !list &&
-    sort === 'lastReadTime' &&
-    !asc &&
-    !trash &&
-    !query &&
-    !status &&
-    !chosen.length &&
-    !active &&
-    !selection
-      ? sorted.find(
-          (b) =>
-            readable(b) &&
-            lastReadTime(b) !== null &&
-            shelfStatus(b) !== '已读完',
-        )
-      : undefined;
+  const recent = useMemo(() => {
+    if (trash) return [];
+    const candidates = sorted.filter((book) =>
+      readable(book) && lastReadTime(book) !== null && shelfStatus(book) === '在读');
+    return sort === 'lastReadTime' && !asc ? candidates : orderedBooks(candidates, 'lastReadTime', false);
+  }, [sorted, sort, asc, trash]);
   const waiting =
     booksQuery.isLoading || groupsQuery.isLoading || tagsQuery.isLoading || (!prefs.ready && !prefs.failed);
   useLayoutEffect(() => {
@@ -492,9 +479,33 @@ export function BookshelfPage() {
       <header className="anx-shelf-header flex flex-wrap items-center justify-between gap-2 py-4">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h1 className="text-2xl font-semibold">{trash ? '回收站' : '书架'}</h1>
-          {narrow && <div className="anx-shelf-connection"><ReadingAlert home /></div>}
+          {(Object.keys(shelfViews) as ShelfView[]).map((f) => {
+            return (
+              <button
+                key={f}
+                aria-pressed={format === f}
+                className={choice(format === f)}
+                onClick={() => {
+                  if (f !== format) setGroup('');
+                  // An explicit choice also wins while the saved home is loading.
+                  setFormat(f);
+                }}
+              >
+                {shelfViews[f]}
+              </button>
+            );
+          })}
         </div>
-        <div className="flex items-center gap-2">
+        {narrow && (
+          <div className="anx-page-actions">
+            {!trash && <button type="button" data-testid="global-search-btn" className="anx-search"
+              aria-label="在全库查找" title="在全库查找 (Ctrl+K)" onClick={() => setLibraryOpen(true)}>
+              <Search size={20} />
+            </button>}
+            <ReadingAlert home />
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2 max-[600px]:w-full">
           <button
             className={pill}
             onClick={() => {
@@ -510,6 +521,7 @@ export function BookshelfPage() {
           {!trash && imports.button}
         </div>
       </header>
+      {trash && <p className="mb-3 text-sm">回收站保留 30 天。过期或确认永久删除后，无法再从这里恢复。永久删除不会立即释放存储空间。</p>}
       <PreferenceConflicts group="shelf" fields={prefs.conflicts} />
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className={pill + ' min-w-0 flex-[1_1_18rem] focus-within:outline-2 focus-within:outline-[var(--anx-primary)]' + (libraryOpen ? ' invisible' : '')}>
@@ -530,7 +542,7 @@ export function BookshelfPage() {
               }}
             />
           )}
-          {!trash && (
+          {!trash && !narrow && (
             <button
               type="button"
               data-testid="global-search-btn"
@@ -559,23 +571,7 @@ export function BookshelfPage() {
           {list ? <LayoutGrid size={16} /> : <List size={16} />}
         </button>
       </div>
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        {(Object.keys(shelfViews) as ShelfView[]).map((f) => {
-          return (
-            <button
-              key={f}
-              aria-pressed={format === f}
-              className={choice(format === f)}
-              onClick={() => {
-                if (f !== format) setGroup('');
-                // An explicit choice also wins while the saved home is loading.
-                setFormat(f);
-              }}
-            >
-              {shelfViews[f]}
-            </button>
-          );
-        })}
+      <div className="mb-3 flex flex-wrap items-center gap-2 empty:hidden">
         {trash && !selection && (
           <button className={pill + ' ml-auto'} onClick={() => setSelection([])}>
             批量管理
@@ -815,23 +811,8 @@ export function BookshelfPage() {
           书架未能完整加载，点击重试
         </button>
       )}
-      {!waiting && resume && (
-        <section className="anx-panel mb-4 flex flex-wrap items-center gap-3 p-3">
-          <div className="h-24 w-16 shrink-0 overflow-hidden rounded-lg">
-            <ShelfCover book={resume} small display={prefs.values} />
-          </div>
-          <div className="min-w-0 flex-[1_1_7rem]">
-            <small className="text-[var(--anx-primary)]">继续阅读</small>
-            <h2 className="truncate text-base font-semibold">{resume.title}</h2>
-            <p className="line-clamp-3 text-xs opacity-70 [overflow-wrap:anywhere]">
-              {pageLabel(resume)}已读 {shelfPercent(resume)}% · {formatDuration(resume.totalReadingSeconds)}
-            </p>
-          </div>
-          <button className={primary + ' grow whitespace-nowrap sm:grow-0'} onClick={() => open(resume)}>
-            <BookOpen size={16} />
-            立即续读
-          </button>
-        </section>
+      {!waiting && folded && recent.length > 0 && (
+        <RecentBooks key={format} books={recent} view={format} display={prefs.values} onRead={open} />
       )}
       {waiting ? (
         <p>正在读取书架…</p>

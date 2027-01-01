@@ -253,6 +253,11 @@ export class View extends HTMLElement {
   #onRelocate({ reason, range, index, fraction, size }) {
     const previous = this.lastLocation
     const progress = this.#sectionProgress?.getProgress(index, fraction, size) ?? {}
+    // Non-linear notes have no weight in the spine. Keep their location
+    // without treating the end of the preceding text as a completed book.
+    if (this.book.sections[index]?.linear === 'no')
+      progress.fraction = previous?.fraction ?? this.initialProgress ?? 0
+    else if (this.renderer.atEnd) progress.fraction = 1
     if (this.#sectionProgress?.sizeTotal && !Number.isFinite(progress.fraction)) return
     this.#index = index
     const tocItem = this.#tocProgress?.getProgress(index, range)

@@ -13,6 +13,7 @@ export function EpubProgressSlider({
   const pointer = useRef<number | null>(null);
   const [preview, setPreview] = useState<number>();
   const percentage = preview ?? location?.percentage ?? initial;
+  const percent = percentage >= 1 ? 100 : Math.min(99, Math.round(percentage * 100));
   const cancel = () => {
     pointer.current = null;
     setPreview(undefined);
@@ -21,11 +22,11 @@ export function EpubProgressSlider({
     <>
       <input
         aria-label="阅读进度"
-        aria-valuetext={Math.round(percentage * 100) + '%'}
+        aria-valuetext={percent + '%'}
         type="range"
         min={0}
         max={1000}
-        value={Math.round(percentage * 1000)}
+        value={percentage >= 1 ? 1000 : Math.min(999, Math.round(percentage * 1000))}
         onPointerDown={(e) => {
           if (!e.isPrimary || e.button !== 0) return;
           pointer.current = e.pointerId;
@@ -49,7 +50,7 @@ export function EpubProgressSlider({
         className="w-24 text-right text-[12.5px] tabular-nums"
         style={{ color: 'var(--anx-on-surface-variant)' }}
       >
-        {Math.round(percentage * 100)}%
+        {percent}%
         {preview === undefined && location?.chapterCurrentPage && location?.chapterTotalPages
           ? ` · ${location.chapterCurrentPage}/${location.chapterTotalPages}`
           : ''}

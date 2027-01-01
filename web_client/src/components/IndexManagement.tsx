@@ -17,7 +17,7 @@ const labels = {
   partial: '部分未完成，请检查索引状态',
   interrupted: '已中断',
   failed: '更新失败',
-  busy: '已有任务运行，本次跳过',
+  busy: '已有任务运行，等待补建',
   modelUnavailable: '未启用可用模型，已跳过语义索引',
 };
 const modes = { keywords: '关键词', semantic: '语义', both: '关键词和语义' };
@@ -108,7 +108,7 @@ function DailyIndex({ modelAvailable }: { modelAvailable: boolean }) {
           />
         </label>
         <p className="text-xs leading-relaxed opacity-80">
-          默认手动更新。开启后，云服务每天补建缺失或过期的索引，关闭浏览器仍会执行。不会启动
+          默认手动更新。开启后，云服务每天补建缺失或过期的索引，关闭浏览器仍会执行。遇忙、临时失败或停机后会补建，改回手动将停止后续补建。不会启动
           OCR、下载模型或请求外部服务。
         </p>
         {value.enabled && (
@@ -175,13 +175,19 @@ function DailyIndex({ modelAvailable }: { modelAvailable: boolean }) {
       {!draft && (
         <div role="status" className="text-xs opacity-80">
           {result.enabled && result.nextRunMs
-            ? '下次执行 ' + at(result.nextRunMs, zoneOffset) + ' ' + zone(zoneOffset)
+            ? last?.state === 'running'
+              ? '正在更新索引'
+              : (result.dueAtMs != null ? '待补建 · 下次尝试 ' : '下次执行 ') +
+                at(result.nextRunMs, zoneOffset) +
+                ' ' +
+                zone(zoneOffset)
             : '仅手动更新'}
         </div>
       )}
       {last && (
         <p className="text-xs leading-relaxed opacity-80">
-          上次 {at(last.atMs, zoneOffset)} · {modes[last.mode]} · {labels[last.state]}
+          上次 {at(last.atMs, zoneOffset)} · {modes[last.mode]} ·{' '}
+          {last.state === 'busy' && !result.dueAtMs ? '遇到其他索引任务' : labels[last.state]}
           {last.keywords != null && ` · 关键词 ${last.keywords} 本`}
           {last.semantic != null && ` · 语义 ${last.semantic} 本`}
           {last.keywordError && ' · 关键词有未完成项'}

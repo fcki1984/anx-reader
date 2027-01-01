@@ -156,6 +156,17 @@ void main() {
     expect((await get('books'))['books'].single['replacementScope'], isNull);
   });
 
+  test('oversized length declarations differ from damaged file content',
+      () async {
+    for (final size in ['9007199254740992', '999999999999999999999999']) {
+      final response = await http.post(url('books/import'),
+          headers: {...headers, 'x-anx-file-size': size}, body: payload);
+      expect(response.statusCode, 413);
+      expect(jsonDecode(response.body)['error'], 'upload_size_unrepresentable');
+    }
+    clean();
+  });
+
   test('wrong book formats leave no originals', () async {
     final unknown = Uint8List(144)
       ..setAll(60, ascii.encode('BOOKMOBI'))
@@ -190,6 +201,20 @@ void main() {
       expect(jsonDecode(result.body)['error'], 'invalid_book');
       clean();
     }
+  });
+
+  test('FB2 validates malformed content even beyond former partial probes',
+      () async {
+    final file = File(p.join(root.path, 'large.fb2'));
+    final sink = await file.open(mode: FileMode.write);
+    try {
+      await sink.writeString('<FictionBook><body>');
+      await sink.truncate((128 << 20) + 1);
+    } finally {
+      await sink.close();
+    }
+    await expectLater(
+        BookImporter.validateDocument(file, '.fb2'), throwsFormatException);
   });
 
   test('PDF with leading whitespace can be saved without a working cover',
@@ -235,8 +260,7 @@ void main() {
         final r = await app.buildHandler()(Request(method, url(route),
             headers: {...headers, 'content-length': '$size'},
             body: Stream.value(payload)));
-        expect(r.statusCode, size > 2 << 30 ? 413 : 400,
-            reason: '$route declared $size');
+        expect(r.statusCode, 400, reason: '$route declared $size');
         clean();
       }
     }
@@ -437,6 +461,49 @@ void main() {
     expect(app.db.latestSeq, seq);
     expect(tmp(), isEmpty);
   });
+  test(
+      'resending a missing TXT source preserves its converted book and original name',
+      () async {
+    final source = utf8.encode('第一章 海面\n蓝色海岸。\n');
+    Future<http.Response> send(String name) => http.post(url('books/import'),
+        headers: {...headers, 'x-filename': name}, body: source);
+    expect((await send('sea.txt')).statusCode, 201);
+    final old = app.db.listBooks().single;
+    final original = url('books/${old.record.bookKey}/original');
+    await blobs().singleWhere((f) => f.path.endsWith('.txt')).delete();
+    expect((await http.get(original, headers: headers)).statusCode, 404);
+    final response = await send('repeated.txt');
+    final download = await http.get(original, headers: headers);
+    expect(download.statusCode, 200);
+    expect(download.bodyBytes, source);
+    expect(download.headers['content-disposition'], contains('sea.txt'));
+    expect(jsonDecode(response.body)['repaired'], true);
+    expect((await send('again.txt')).statusCode, 200);
+    final raw = blobs().singleWhere((f) => f.path.endsWith('.txt'));
+    await raw.writeAsBytes(List.filled(source.length, 32));
+    expect((await send('again.txt')).statusCode, 201);
+    expect(await raw.readAsBytes(), source);
+    // Failing to persist a receipt must reach the caller even when the file
+    // itself was successfully recovered. Never report a fabricated receipt.
+    await raw.delete();
+    final importer = BookImporter(app.db, app.blobStore, app.comics);
+    await expectLater(
+        importer.add(
+            fileName: 'again.txt',
+            bytes: Uint8List.fromList(source),
+            device: 'cli',
+            onCommitted: (_, __, repaired) {
+              expect(repaired, isTrue);
+              throw StateError('receipt write failed');
+            }),
+        throwsStateError);
+    expect(await raw.readAsBytes(), source);
+    expect(app.db.listBooks().single.fileSha256, old.fileSha256);
+    expect(app.db.listBooks().single.serverSeq, old.serverSeq);
+    expect(blobs().where((f) => f.path.endsWith('.epub')), hasLength(1));
+    expect(tmp(), isEmpty);
+  });
+
   test('simultaneous texts keep only one original and one converted book',
       () async {
     final source = utf8.encode('第一章 海面\n蓝色海岸。\n' * 500);
@@ -476,7 +543,7 @@ void main() {
                   ...near,
                   [1]
                 ]),
-                limit: maxUploadBytes)
+                limit: 2 << 30)
             .drain<void>(),
         throwsA(isA<UploadFailure>().having((e) => e.status, 'status', 413)));
     clean();
@@ -577,7 +644,7 @@ void main() {
   });
 
   if (Platform.environment['ANX_UPLOAD_TEXT_LIMIT'] == '1') {
-    test('32 MiB TXT inclusive limit, keep the exact original bytes', () async {
+    test('32 MiB TXT still preserves the exact original bytes', () async {
       final h = {...headers, 'x-filename': 'large.TXT'};
       const length = 32 << 20;
       final data = Uint8List(length)..fillRange(0, length, 97);

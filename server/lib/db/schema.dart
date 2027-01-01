@@ -85,9 +85,11 @@ final List<String> cloudSchemaStatements = [
     file_name       TEXT NOT NULL,
     book_key        TEXT,
     outcome         TEXT NOT NULL,
+    error_code      TEXT,
     finished_at_ms  INTEGER NOT NULL
   )
   ''',
+  'CREATE INDEX IF NOT EXISTS idx_web_import_results_order ON web_import_results(source, finished_at_ms DESC, id DESC)',
   '''
   CREATE TABLE IF NOT EXISTS blobs (
     sha256        TEXT PRIMARY KEY,

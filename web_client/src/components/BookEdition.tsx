@@ -200,6 +200,9 @@ export function BookEdition({
 
   return (
     <ShelfDialog title="另存新版" close={close} busy={busy && !!preview}>
+      {!preview && !globalThis.crypto?.subtle && (
+        <p className="mb-2 text-sm">另存新版需要校验分块，请使用 HTTPS 或本机地址打开书库。</p>
+      )}
       {!preview && file && transfer && (busy || paused) && (
         <div className="mb-3 flex flex-wrap items-center gap-2">
           {transfer.phase === 'checking' && (

@@ -3,7 +3,9 @@ class Section {
   final String content;
   final int level;
 
-  Section(this.title, this.content, this.level);
+  // A large chapter may occupy multiple spine files but has one TOC entry.
+  final bool continuation;
+  Section(this.title, this.content, this.level, {this.continuation = false});
 
   @override
   String toString() {

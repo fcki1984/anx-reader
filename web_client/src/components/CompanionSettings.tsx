@@ -82,7 +82,6 @@ export function CompanionSettings({ item }: { item: 'roles' | 'titles' | 'follow
                 自定义全局系统指令
                 <textarea
                   className="rounded-lg border p-2"
-                  maxLength={32768}
                   rows={3}
                   disabled={!shared.ready || shared.saving}
                   value={instruction ?? String(shared.values.aiCustomSystemPrompt ?? '')}

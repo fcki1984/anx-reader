@@ -6,6 +6,8 @@ import 'package:path/path.dart' as p;
 import 'create_epub.dart';
 import 'section.dart';
 
+part 'file_text.dart';
+
 // Foliate tests one normalized block at a time. TXT runs the same expression
 // over the whole file, so spaces around a number must never consume a newline.
 const _space = r'[ \t\u00a0　]';
@@ -29,20 +31,20 @@ const mixedChapterHeadings =
     '$_space*(?:[:：—–-].*)?)'
     r'$';
 
+bool _checkGarbled(String content) {
+  final garbledPattern = RegExp(
+      r'Õ|Ê|�|Ç|³|¾|Ð|Ó|Î|Á|É|�|Ã|Ä|Å|Æ|Ë|Ì|Í|Ï|Ò|Ó|Ô|Õ|Ö|Ù|Ú|Û|Ü|Ý|à|á|â|ã|ä|å|æ|è|é|ê|ë|ì|í|î|ï|ð|ñ|ò|ó|ô|õ|ö|ù|ú|û|ü|ý|ÿ|\x00-\x1F\x7F|｡｢｣､･ｦｧｨｩｪｫｬｭｮｯｰｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ|€|�');
+  final sampleContent =
+      content.length > 500 ? content.substring(0, 500) : content;
+
+  final matches = garbledPattern.allMatches(sampleContent);
+
+  final garbledCount = matches.length;
+
+  return garbledCount / sampleContent.length > 20 / 500;
+}
+
 String decodeBookText(List<int> bytes) {
-  bool checkGarbled(String content) {
-    final garbledPattern = RegExp(
-        r'Õ|Ê|�|Ç|³|¾|Ð|Ó|Î|Á|É|�|Ã|Ä|Å|Æ|Ë|Ì|Í|Ï|Ò|Ó|Ô|Õ|Ö|Ù|Ú|Û|Ü|Ý|à|á|â|ã|ä|å|æ|è|é|ê|ë|ì|í|î|ï|ð|ñ|ò|ó|ô|õ|ö|ù|ú|û|ü|ý|ÿ|\x00-\x1F\x7F|｡｢｣､･ｦｧｨｩｪｫｬｭｮｯｰｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ|€|�');
-    final sampleContent =
-        content.length > 500 ? content.substring(0, 500) : content;
-
-    final matches = garbledPattern.allMatches(sampleContent);
-
-    final garbledCount = matches.length;
-
-    return garbledCount / sampleContent.length > 20 / 500;
-  }
-
   // A BOM is unambiguous. UTF-32LE begins with the UTF-16LE marker,
   // and a permissive legacy decoder can otherwise accept both as text.
   if (hasUtf32Bom(bytes)) return utf32.decode(bytes);
@@ -63,7 +65,7 @@ String decodeBookText(List<int> bytes) {
   for (final entry in decoder.entries) {
     try {
       final content = entry.value(bytes);
-      if (!checkGarbled(content)) {
+      if (!_checkGarbled(content)) {
         return content;
       }
     } on Object {

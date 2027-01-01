@@ -21,7 +21,7 @@ const result = {
   success: '成功',
   failed: '失败，请检查服务器空间与权限',
   interrupted: '已中断',
-  busy: '已有备份运行，本次跳过',
+  busy: '正在等待其他备份操作完成',
 };
 const key = () => ['databaseBackups', libraryStorageKey('backups')];
 
@@ -71,8 +71,7 @@ function DailyBackup({
     draft &&
     (draft.revision !== saved.revision ||
       (save.error instanceof ApiError && save.error.code === 'schedule_changed'));
-  const valid =
-    value.time && Number.isInteger(value.maxCount) && value.maxCount >= 1 && value.maxCount <= 365;
+  const valid = value.time && Number.isSafeInteger(value.maxCount) && value.maxCount >= 1;
   const offset = value.utcOffsetMinutes;
   const part = (n: number) => String(Math.abs(n)).padStart(2, '0');
   const zone = 'UTC' + (offset < 0 ? '−' : '+') + part(Math.trunc(offset / 60)) + ':' + part(offset % 60);
@@ -116,7 +115,6 @@ function DailyBackup({
                 type="number"
                 inputMode="numeric"
                 min={1}
-                max={365}
                 required
                 value={Number.isNaN(value.maxCount) ? '' : value.maxCount}
                 onChange={(e) => change({ maxCount: e.target.valueAsNumber })}
@@ -125,9 +123,9 @@ function DailyBackup({
             </label>
           </div>
           <p className={hint}>
-            云库按以上固定时区执行，关闭浏览器仍生效。每次成功后只清理超过上限的旧定时备份，保留手动和旧版备份。
+            云库按以上固定时区执行，关闭浏览器仍生效。遇忙、失败或停机后会补做一次最新备份。每次成功后只清理超过上限的旧定时备份，保留手动和旧版备份。
           </p>
-          {!valid && <p role="alert">请填写每日备份时间和 1 至 365 之间的整数份数。</p>}
+          {!valid && <p role="alert">请填写每日备份时间和正整数份数。</p>}
         </>
       )}
       {draft && (
@@ -135,7 +133,7 @@ function DailyBackup({
           <button
             type="button"
             className={button}
-            disabled={disabled || !!conflict || !valid}
+            disabled={disabled || (value.enabled && last?.state === 'running') || !!conflict || !valid}
             onClick={() => save.mutate(draft)}
           >
             {save.isPending ? '正在保存…' : '保存定时设置'}
@@ -162,13 +160,17 @@ function DailyBackup({
         <p role="status" className={hint}>
           {save.isSuccess && '定时设置已保存。'}
           {schedule.enabled && nextRunMs
-            ? '下次备份 ' + date(nextRunMs) + ' ' + zone
-            : !schedule.enabled && '当前仅手动备份。'}
+            ? last?.state === 'running'
+              ? '正在备份，完成后才会清理旧定时备份。'
+              : (schedule.dueAtMs != null ? '待补做 · 下次尝试 ' : '下次备份 ') + date(nextRunMs) + ' ' + zone
+            : !schedule.enabled &&
+              (last?.state === 'running' ? '已关闭定时备份，当前快照会继续完成。' : '当前仅手动备份。')}
         </p>
       )}
       {last && (
         <p className={hint}>
-          上次定时备份 {date(last.atMs)} {zone} · {result[last.state]}
+          上次定时备份 {date(last.atMs)} {zone} ·{' '}
+          {last.state === 'busy' && !schedule.dueAtMs ? '遇到其他备份操作' : result[last.state]}
         </p>
       )}
     </fieldset>
@@ -258,11 +260,7 @@ export function DatabaseBackups() {
         </p>
       )}
       {data && (
-        <DailyBackup
-          schedule={data.schedule}
-          disabled={busy || list.isError || list.isFetching}
-          refresh={refresh}
-        />
+        <DailyBackup schedule={data.schedule} disabled={list.isError || list.isFetching} refresh={refresh} />
       )}
       <div className={row}>
         <h4 className="font-medium">已有备份{data && '（' + data.backups.length + '）'}</h4>

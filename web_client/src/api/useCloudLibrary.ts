@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { observeConnection, pauseReason, reportConnectionLoss, resumeCloud } from './cloudConnection';
+import { recoverReading } from './client';
 import { closeWebState, openWebState } from './webStateApi';
 import type { WebIdentity } from './cloudState';
 
@@ -27,7 +28,8 @@ export function useCloudLibrary(me: WebIdentity | null | undefined, recheck: () 
     const offline = () => reportConnectionLoss('网络已断开');
     window.addEventListener('offline', offline);
     if (!navigator.onLine) offline();
-    else void openWebState({ deviceId, libraryId, generation }, controller.signal).then(() => {
+    else void openWebState({ deviceId, libraryId, generation }, controller.signal).then(async () => {
+      if (!controller.signal.aborted) await recoverReading();
       if (!controller.signal.aborted) setOpened(identity);
     }).catch(() => {
       if (!controller.signal.aborted) reportConnectionLoss('暂时无法读取云端设置');

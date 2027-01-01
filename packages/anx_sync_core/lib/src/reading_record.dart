@@ -76,8 +76,11 @@ abstract final class ReadingRecord {
     return (parts.first, lang);
   }
 
-  static void validate(String kind, String id, String? raw) {
-    final encoded = _encode(kind, id, raw);
+  /// Native clients with the original catalog editor cannot apply longer
+  /// records. Require an explicit opt-in before accepting them on that wire.
+  static void validate(String kind, String id, String? raw,
+      {bool longCatalog = false}) {
+    final encoded = _encode(kind, id, raw, longCatalog: longCatalog);
     if (encoded != raw)
       throw const FormatException('Non-canonical reading record');
   }
@@ -104,7 +107,8 @@ abstract final class ReadingRecord {
     return a == b;
   }
 
-  static String? _encode(String kind, String id, String? raw) {
+  static String? _encode(String kind, String id, String? raw,
+      {bool longCatalog = true}) {
     const invalid = FormatException('Invalid reading record');
     if (!kinds.contains(kind)) throw invalid;
     final page = kind == 'corrections';
@@ -131,10 +135,9 @@ abstract final class ReadingRecord {
           final name = (m['name'] as String).trim(),
               body = (m['body'] as String).trim();
           if (name.isEmpty ||
-              name.length > 80 ||
+              (!longCatalog && (name.length > 80 || body.length > 8000)) ||
               name.contains(RegExp(r'[\r\n]')) ||
-              body.isEmpty ||
-              body.length > 8000) throw invalid;
+              body.isEmpty) throw invalid;
           data.addAll({'name': name, 'body': body});
         case 'memories':
           final text = m['text'] as String;

@@ -156,18 +156,19 @@ it('writes an exact chapter label only after an authoritative receipt and uses s
   vi.stubGlobal('fetch', network);
   await api.me();
   await api.getBook(book.bookKey);
-  const change = api.updateProgress(book.bookKey, { ...progress.body, chapterTitle: '第一章' });
+  const chapterTitle = '第一章'.repeat(160) + '末字';
+  const change = api.updateProgress(book.bookKey, { ...progress.body, chapterTitle });
   expect(shelfChapter(book)).toBe('');
   release();
   await change;
-  expect(shelfChapter(book)).toBe('第一章');
+  expect(shelfChapter(book)).toBe(chapterTitle);
   expect(shelfChapter({ ...book, lastReadPosition: 'other' })).toBe('');
   expect(shelfChapter({ ...book, fileSha256: 'replacement' })).toBe('');
   expect(localStorage.length).toBe(0);
   expect(outbox.pending()).toEqual([]);
 });
 
-it('counts active seconds by local day, qualifying before splitting, and closes once', async () => {
+it('counts short visits by local day and closes each interval once', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers();
   vi.setSystemTime(new Date(2026, 1, 1, 23, 59, 53));
@@ -182,18 +183,19 @@ it('counts active seconds by local day, qualifying before splitting, and closes 
   await act(async () => root.render(<Clock />));
   vi.advanceTimersByTime(4000);
   window.dispatchEvent(new Event('pagehide'));
-  expect(send).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledTimes(1);
   window.dispatchEvent(new Event('pageshow'));
   vi.advanceTimersByTime(6000);
   window.dispatchEvent(new Event('pagehide'));
   await act(async () => root.unmount());
   expect(send.mock.calls).toEqual([
+    ['book', { date: '2026-02-01', deltaSeconds: 4 }],
     ['book', { date: '2026-02-01', deltaSeconds: 3 }],
     ['book', { date: '2026-02-02', deltaSeconds: 3 }],
   ]);
 });
 
-it('stops a foreground clock on connection loss without counting disconnected time or writing on teardown', async () => {
+it('stops on an explicit session change without carrying a tail into the next login', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers();
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);

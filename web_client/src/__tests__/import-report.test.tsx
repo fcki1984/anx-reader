@@ -157,7 +157,7 @@ it('requires a new scan for changed files, retries network errors, and reports a
     await click('扫描文件夹');
     await click('全选可导入文件');
     await click('导入所选 2 本');
-    expect(target.textContent).toContain('文件已变动，请重新扫描后选择。');
+    expect(target.textContent).toContain('文件或扫描凭据已变化，请重新扫描后选择。');
     expect([...target.querySelectorAll<HTMLInputElement>('input')].map((e) => e.disabled)).toEqual([
       true,
       false,
@@ -179,6 +179,39 @@ it('requires a new scan for changed files, retries network errors, and reports a
     await render('scan');
     await click('上次导入结果');
     expect(target.querySelector('dialog')?.textContent).toContain('a.cbz · 已导入「漫画」');
+  } finally {
+    await cleanup();
+  }
+});
+
+it('distinguishes upstream, protocol, length, metadata and content errors', () => {
+  for (const [code, reason] of [
+    ['request_failed', '反向代理'],
+    ['upload_size_unrepresentable', '无法精确核对'],
+    ['upload_length_exceeded', '申报的长度'],
+    ['upload_metadata_too_large', '任务信息超过 16 KiB'],
+    ['fb2_edition_limit', '解压后的文档'],
+    ['fb2_unavailable', '解析程序不可用'],
+  ]) {
+    const explanation = shelfError(new ApiError(413, code, ''));
+    expect(explanation).toContain(reason);
+    expect(explanation).not.toContain('损坏');
+  }
+  expect(shelfError(new ApiError(400, 'invalid_book', ''))).toContain('损坏');
+});
+
+it('explains an inexact scan length without displaying a rounded byte count', async () => {
+  const { target, render, click, button, cleanup } = setup();
+  vi.stubGlobal('fetch', async () => Response.json({
+    items: [{ name: '大.pdf', size: 2 ** 53, status: 'too_large' }],
+  }));
+  try {
+    await render('scan');
+    await click('扫描文件夹');
+    expect(target.textContent).toContain('无法精确核对');
+    expect(target.textContent).not.toContain('MiB');
+    expect(target.querySelector('input')?.disabled).toBe(true);
+    expect(button('全选可导入文件')).toBeUndefined();
   } finally {
     await cleanup();
   }
@@ -250,9 +283,18 @@ it('checks cloud receipts in a clean browser on demand, without replaying notice
             ]
           : [],
       });
+    if (url.endsWith('before=900.3')) return Response.json({
+      results: [
+        { fileName: '早期.txt', finishedAtMs: 899, outcome: 'failed', errorCode: 'different_edition' },
+        { fileName: '旧上传.epub', finishedAtMs: 898, outcome: 'failed', errorCode: 'file_too_large' },
+        { fileName: '一.txt', bookKey: 'two', title: '旧书', finishedAtMs: 890, outcome: 'imported',
+          hasFile: true, hasTextSource: false },
+      ],
+    });
     const shelf = url.endsWith('source=shelf');
     return Response.json({
       limit: 100,
+      nextCursor: shelf ? '900.3' : undefined,
       results: [
         {
           fileName: shelf ? '原件.epub' : '扫描.cbz',
@@ -285,6 +327,16 @@ it('checks cloud receipts in a clean browser on demand, without replaying notice
     const dialog = () => target.querySelector('dialog')?.textContent;
     expect(dialog()).toContain('原件.epub · 已导入');
     expect(dialog()).toContain('《已存图书》 · 当前在书架 · 有原件');
+    await click('加载更早的结果');
+    await flush();
+    expect(dialog()).toContain('早期.txt · 未导入');
+    expect(dialog()).toContain('文件与原书内容不符');
+    expect(dialog()).toContain('旧上传.epub · 未导入');
+    expect(dialog()).toContain('超过当时允许的大小');
+    expect(dialog()).not.toContain('2 GiB');
+    expect(dialog()).toContain('已显示 4 项');
+    expect(dialog()).toContain('有阅读文件 · 缺 TXT 原件');
+    expect(button('加载更早的结果')).toBeUndefined();
     await click('关闭');
     await render('scan');
     await click('云端导入结果');
@@ -295,6 +347,7 @@ it('checks cloud receipts in a clean browser on demand, without replaying notice
       '/api/uploads',
       '/api/uploads',
       '/api/import/results?source=shelf',
+      '/api/import/results?source=shelf&before=900.3',
       '/api/import/results?source=scan',
     ]);
   } finally {

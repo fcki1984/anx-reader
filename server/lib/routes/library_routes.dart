@@ -13,6 +13,7 @@ import 'package:shelf_router/shelf_router.dart';
 import '../db/cloud_database.dart';
 import '../events/event_bus.dart';
 import '../storage/blob_store.dart';
+import '../storage/fb2_document.dart';
 import '../storage/comic_archive.dart';
 import '../storage/cover_thumbnails.dart';
 import '../storage/epub_metadata.dart';
@@ -191,14 +192,11 @@ class LibraryRoutes {
         fileName = form == null
             ? uploadName(req.headers['x-filename'] ?? 'book.epub')
             : await form.firstFile();
-        final max = fileName.toLowerCase().endsWith('.txt')
-            ? maxTextUploadBytes
-            : maxUploadBytes;
         input = form == null
-            ? uploadBody(req, limit: max)
+            ? uploadBody(req)
             : checkedUpload(form.file(),
-                limit: max,
-                expected: uploadSize(req.headers['x-anx-file-size'], max));
+                limit: maxUploadBytes,
+                expected: uploadSize(req.headers['x-anx-file-size'], maxUploadBytes));
       }
       acceptedName = fileName;
       final result = await _importer.add(
@@ -225,23 +223,24 @@ class LibraryRoutes {
         return jsonOk(duplicate, headers: timing());
       }
     } on UploadFailure catch (e) {
-      if (scanned) record({'error': e.code});
+      record({'error': e.code});
       return e.response();
+    } on Fb2Unavailable {
+      record({'error': 'fb2_unavailable'});
+      return jsonError(503, 'fb2_unavailable', 'Local FB2 parser unavailable.');
     } on FileSystemException {
+      record({'error': 'upload_write_failed'});
       return jsonError(507, 'upload_write_failed', 'Cannot store this file.');
     } on IOException {
+      record({'error': 'upload_interrupted'});
       return jsonError(400, 'upload_interrupted', 'Upload interrupted.');
     } on ImportTargetChanged catch (e) {
       record({'error': e.code});
       return jsonError(409, e.code, e.message);
     } on FormatException catch (e) {
-      record({'error': 'invalid_book'});
-      return jsonError(
-          400,
-          e.message == 'Different edition'
-              ? 'different_edition'
-              : 'invalid_book',
-          e.message);
+      final code = e.message == 'Different edition' ? 'different_edition' : 'invalid_book';
+      record({'error': code});
+      return jsonError(400, code, e.message);
     } finally {
       await form?.cancel();
     }
@@ -308,18 +307,18 @@ class LibraryRoutes {
     if (existing == null) {
       return jsonError(404, 'book_not_found', 'Book not found.');
     }
-    // The browser resizes the selected picture before uploading a JPEG.
-    // Bound the entire request even for chunked clients.
-    final data = BytesBuilder(copy: false);
-    await for (final chunk in req.read()) {
-      if (data.length + chunk.length > 8 * 1024 * 1024) {
-        return jsonError(413, 'file_too_large', 'Book details exceed 8 MiB.');
+    // Decode on the wire, so a long description and its cover don't require
+    // retaining separate copies of the entire encoded request.
+    final Map<String, dynamic> body;
+    try {
+      final decoded = await json.decoder.bind(utf8.decoder.bind(req.read())).single;
+      if (decoded is! Map<String, dynamic>) {
+        return jsonError(400, 'invalid_book', 'Invalid fields.');
       }
-      data.add(chunk);
+      body = decoded;
+    } on FormatException {
+      return jsonError(400, 'invalid_book', 'Invalid book details.');
     }
-    final body = jsonDecode(utf8.decode(data.takeBytes()));
-    if (body is! Map<String, dynamic>)
-      return jsonError(400, 'invalid_book', 'Invalid fields.');
     final title = body['title']?.toString().trim();
     final rating = body['rating'];
     if (title == '' ||
@@ -579,10 +578,10 @@ class LibraryRoutes {
     if (!body.containsKey('fileSha256') && db.getBook(bookKey) == null) {
       return _readingBookUnavailable(body);
     }
-    final delta = (body['deltaSeconds'] as num?)?.toInt() ?? 0;
-    if (delta <= 0 || delta > 86400) {
+    final delta = body['deltaSeconds'];
+    if (delta is! int || delta <= 0 || delta > 9007199254740991) {
       return jsonError(
-          400, 'invalid_delta', 'deltaSeconds must be in 1..86400.');
+          400, 'invalid_delta', 'deltaSeconds must be a positive safe integer.');
     }
     final today = DateTime.now().toIso8601String().substring(0, 10);
     final date = body['date']?.toString().trim();

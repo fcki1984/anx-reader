@@ -4,10 +4,15 @@ import { libraryStorageKey } from '../api/client';
 export const speechLimitChanged = 'anx:speech-limit';
 export const speechLimits = [0, 1, 2, 4, 8];
 export const speechLimitKey = () => libraryStorageKey('speech.cacheMiB');
+export function parseCacheLimit(value: string) {
+  const n = Number(value);
+  return /^\d+$/.test(value) && Number.isSafeInteger(n) ? n : undefined;
+}
+
 export function speechLimit() {
   try {
     const raw = cloudState.getItem(speechLimitKey());
-    if (raw !== null && speechLimits.includes(Number(raw))) return Number(raw);
+    if (raw !== null) return parseCacheLimit(raw) ?? 8;
   } catch {
     // The limit is optional. Speech data never goes in cloudState.
   }
@@ -18,14 +23,14 @@ export function speechLimit() {
 // survives closing the player. A clear also invalidates pending synthesis.
 export class SpeechMemory {
   private entries = new Map<string, Blob>();
-  private maximum = speechLimit() << 20;
+  private maximum = speechLimit() * 1024 ** 2;
   bytes = 0;
   revision = 0;
   get enabled() {
     return this.maximum > 0;
   }
   setLimit(mib: number) {
-    this.maximum = mib << 20;
+    this.maximum = mib * 1024 ** 2;
     if (!mib) this.clear();
     else this.trim();
   }
@@ -55,7 +60,7 @@ export class SpeechMemory {
   }
   private trim() {
     for (const id of this.entries.keys()) {
-      if (this.bytes <= this.maximum && this.entries.size <= 64) break;
+      if (this.bytes <= this.maximum) break;
       this.delete(id);
     }
   }

@@ -2,7 +2,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '../api/client';
-import { useReadingClock } from '../reader/useReadingClock';
+import { ReadingPausedContext, useReadingClock } from '../reader/useReadingClock';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -51,13 +51,13 @@ it('records whole foreground seconds even when timer callbacks are delayed, with
   ]);
 });
 
-it('stays stopped from pagehide to pageshow and never joins short sessions or double charges after return', async () => {
+it('retains short visits and stays stopped from pagehide to pageshow without double charging', async () => {
   const { close, send, leave, event, open } = await setup();
   vi.advanceTimersByTime(4100);
   event('pagehide');
   vi.advanceTimersByTime(30000);
   event('pagehide');
-  expect(send).not.toHaveBeenCalled();
+  expect(send.mock.calls.map(([, body]) => body.deltaSeconds)).toEqual([2, 2]);
   expect(leave).toHaveBeenCalledTimes(1);
   event('pageshow');
   vi.advanceTimersByTime(31000);
@@ -66,6 +66,8 @@ it('stays stopped from pagehide to pageshow and never joins short sessions or do
   await close();
   expect(leave.mock.calls).toEqual([['one'], ['one'], ['two']]);
   expect(send.mock.calls.map(([book, body]) => [book, body.deltaSeconds])).toEqual([
+    ['one', 2],
+    ['one', 2],
     ['one', 30],
     ['one', 1],
     ['two', 5],
@@ -83,13 +85,13 @@ it('stops while unfocused, ignores repeated focus and keeps a focused iframe act
   event('focus');
   vi.advanceTimersByTime(2700);
   await close();
-  expect(send.mock.calls.map(([, body]) => body.deltaSeconds)).toEqual([2, 3, 5]);
+  expect(send.mock.calls.map(([, body]) => body.deltaSeconds)).toEqual([2, 3, 6]);
 });
 
-it('caps an idle visit, still saves progress and resumes after input', async () => {
+it('counts quiet reading beyond three minutes and saves the final seconds on exit', async () => {
   const { close, send, event, leave } = await setup();
   vi.advanceTimersByTime(260000);
-  expect(send.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0)).toEqual(180);
+  expect(send.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0)).toEqual(240);
   event('pagehide');
   expect(leave).toHaveBeenCalledWith('one');
   event('pageshow');
@@ -97,7 +99,7 @@ it('caps an idle visit, still saves progress and resumes after input', async () 
   event('keydown');
   vi.advanceTimersByTime(5400);
   await close();
-  expect(send.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0)).toEqual(365);
+  expect(send.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0)).toEqual(480);
 });
 
 it('excludes a hidden tab even when the document still claims focus', async () => {
@@ -113,10 +115,10 @@ it('excludes a hidden tab even when the document still claims focus', async () =
   vi.advanceTimersByTime(4400);
   await close();
   expect(leave).toHaveBeenCalledTimes(2);
-  expect(send).not.toHaveBeenCalled();
+  expect(send.mock.calls.map(([, body]) => body.deltaSeconds)).toEqual([2, 2, 4]);
 });
 
-it('keeps long foreground narration active, stops on blur, then obeys the normal idle limit after pause', async () => {
+it('keeps long foreground narration active, stops on blur, and continues focused reading after pause', async () => {
   const narrating = { current: true };
   const { close, send, focus } = await setup(narrating);
   const total = () => send.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0);
@@ -130,20 +132,20 @@ it('keeps long foreground narration active, stops on blur, then obeys the normal
   narrating.current = false;
   vi.advanceTimersByTime(250000);
   await close();
-  expect(total()).toBe(310 + 230 + 180);
+  expect(total()).toBe(310 + 230 + 250);
 });
 
-it('resumes when queued speech actually starts without backfilling the previous idle gap', async () => {
+it('does not start a parallel clock when narration begins during quiet reading', async () => {
   const narrating = { current: false };
   const { close, send } = await setup(narrating);
   vi.advanceTimersByTime(240000);
   narrating.current = true;
   vi.advanceTimersByTime(201000);
   await close();
-  expect(send.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0)).toBe(180 + 200);
+  expect(send.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0)).toBe(240 + 201);
 });
 
-it('counts active iframe turns once, resumes immediately after idle and ignores turns while away', async () => {
+it('counts active iframe turns once, continues while still and ignores turns while away', async () => {
   const { close, send, event, frameInput } = await setup();
   const total = () => send.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0);
   for (let minute = 0; minute < 4; minute++) {
@@ -152,18 +154,18 @@ it('counts active iframe turns once, resumes immediately after idle and ignores 
   }
   expect(total()).toBe(240);
   vi.advanceTimersByTime(240000);
-  expect(total()).toBe(420);
+  expect(total()).toBe(480);
   frameInput();
   vi.advanceTimersByTime(5000);
   event('pagehide');
   frameInput();
   vi.advanceTimersByTime(60000);
   await close();
-  expect(total()).toBe(425);
+  expect(total()).toBe(485);
   expect(send.mock.calls.every(([book]) => book === 'one')).toBe(true);
 });
 
-it('does not backfill inactivity when a turn beats the first delayed timer', async () => {
+it('retains foreground time when a turn beats the first delayed timer', async () => {
   const { close, send, frameInput } = await setup();
   const start = performance.now();
   vi.setSystemTime(Date.now() + 240000);
@@ -171,7 +173,7 @@ it('does not backfill inactivity when a turn beats the first delayed timer', asy
   frameInput();
   clock.mockReturnValue(start + 245000);
   await close();
-  expect(send.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0)).toBe(185);
+  expect(send.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0)).toBe(245);
 });
 
 it('counts active app playback across lock and stops on pause, exit or lost connection', async () => {
@@ -194,7 +196,7 @@ it('counts active app playback across lock and stops on pause, exit or lost conn
   event('anx:native-leave');
   event('anx:native-leave');
   vi.advanceTimersByTime(8000);
-  expect(total()).toBe(17);
+  expect(total()).toBe(18);
   expect(leave).toHaveBeenCalledTimes(2);
   event('anx:native-resume');
   vi.advanceTimersByTime(8000);
@@ -202,7 +204,7 @@ it('counts active app playback across lock and stops on pause, exit or lost conn
   event('anx:native-narrating');
   vi.advanceTimersByTime(67000);
   await close();
-  expect(total()).toBe(17);
+  expect(total()).toBe(26);
 });
 
 it('does not convert ordinary browser background audio into a foreground visit', async () => {
@@ -211,5 +213,49 @@ it('does not convert ordinary browser background audio into a foreground visit',
   focus(false);
   vi.advanceTimersByTime(60000);
   await close();
-  expect(send).not.toHaveBeenCalled();
+  expect(send.mock.calls.map(([, body]) => body.deltaSeconds)).toEqual([2, 1]);
+});
+
+it('sums short locked playback fragments without charging for the gaps between them', async () => {
+  const speaking = { current: false };
+  const { close, send, event, focus } = await setup(speaking);
+  focus(false);
+  for (let sentence = 0; sentence < 10; sentence++) {
+    speaking.current = true;
+    event('anx:native-narrating');
+    vi.advanceTimersByTime(600);
+    speaking.current = false;
+    event('anx:native-narrating');
+    vi.advanceTimersByTime(1900);
+  }
+  await close();
+  expect(send.mock.calls.reduce((sum, [, body]) => sum + body.deltaSeconds, 0)).toBe(6);
+});
+
+it('waits for a readable page and pauses behind settings even if the document has focus', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 11, 31, 12));
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const send = vi.spyOn(api, 'addReadingTime').mockResolvedValue();
+  const opened = vi.spyOn(api, 'recordReadingOpen').mockResolvedValue();
+  const root = createRoot(document.createElement('div'));
+  function Clock({ ready }: { ready: boolean }) {
+    useReadingClock('one', ready, () => {});
+    return null;
+  }
+  const show = async (ready: boolean, paused: boolean) => act(async () => root.render(
+    <ReadingPausedContext.Provider value={paused}><Clock ready={ready} /></ReadingPausedContext.Provider>,
+  ));
+  await show(false, false);
+  vi.advanceTimersByTime(90000);
+  await show(true, false);
+  vi.advanceTimersByTime(2000);
+  await show(true, true);
+  vi.advanceTimersByTime(90000);
+  await show(true, false);
+  vi.advanceTimersByTime(3000);
+  await act(async () => root.unmount());
+  expect(send.mock.calls.map(([, body]) => body.deltaSeconds)).toEqual([2, 3]);
+  expect(opened).toHaveBeenCalledOnce();
 });

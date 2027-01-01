@@ -284,7 +284,6 @@ _Map _receipt(String name, String status, Map? result,
     if (id is String && RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(id)) {
       step['skill'] = id;
       if (label is String &&
-          label.length <= 80 &&
           !label.contains(RegExp(r'[\r\n]')) &&
           !_sensitive.hasMatch(label)) {
         step['skillName'] = label;

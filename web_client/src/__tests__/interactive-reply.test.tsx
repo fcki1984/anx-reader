@@ -29,16 +29,13 @@ it('parses four inline blocks in order and leaves ordinary code alone', () => {
   }
 });
 
-it('rejects malformed, truncated and oversized blocks as a unit', () => {
+it('rejects malformed and truncated blocks as a unit', () => {
   for (const body of [
     'pick\n- A',
     'cards\n- Q =>\n```',
     'pick\n- A\n<script>bad()</script>\n```',
     'mindmap\n- Root\n    - Jumped\n```',
     'pick\n- A\n - B\n```',
-    'compare\n- [1,2,3,4,5,6,7,8,9]\n```',
-    'mindmap\n' + '- A\n'.repeat(65) + '```',
-    'pick\n- ' + 'x'.repeat(32768) + '\n```',
   ]) {
     expect(replyBlocks('```' + body)).toMatchObject([{ kind: 'text' }]);
   }
@@ -67,6 +64,11 @@ it('resolves a sparse seven-digit citation under a long title without rounding u
     expect(links.map(b => b.textContent)).toEqual(['【1000001】']);
     await act(async () => links[0].click());
     expect(onCite).toHaveBeenCalledExactlyOnceWith(source);
+    const ambiguous = { ...message, citations: [source, { ...source, chapter: '另一章' }],
+      content: '```compare\n- 结论 [1000001]\n```' };
+    await act(async () => root.render(<InteractiveReply message={ambiguous} onCite={onCite} />));
+    expect(target.textContent).toContain('[1000001] 出处不可用');
+    expect(target.querySelector('[data-turn-part="0"]')!.tagName).not.toBe('BUTTON');
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
@@ -117,4 +119,17 @@ it('never enables a selection on a user example, stopped answer or read-only rep
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
   }
+});
+
+it('retains long and deep blocks and every source through export', () => {
+  const block = (body: string) => replyBlocks('```' + body + '\n```')[0] as ListBlock;
+  const long = '说明'.repeat(20000) + '末字';
+  const picks = block('pick\n- ' + long);
+  expect(picks.items[0].text).toBe(long);
+  const links = block('compare\n- [1,2,3,4,5,6,7,8,9,1000000]');
+  expect(citationNumbers(links.items[0].text)).toEqual([1,2,3,4,5,6,7,8,9,1000000]);
+  const cards = block('cards\n' + '- Q => A\n'.repeat(80) + '- Q => 最后一张');
+  expect(cardExport(cards, false)).toContain('最后一张');
+  const map = block('mindmap\n' + Array.from({length: 100}, (_, i) => '  '.repeat(i) + '- A').join('\n'));
+  expect(map.items.at(-1)?.depth).toBe(99);
 });

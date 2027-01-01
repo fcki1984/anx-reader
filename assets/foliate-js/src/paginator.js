@@ -1674,7 +1674,16 @@ export class Paginator extends HTMLElement {
     return this.#adjacentIndex(-1) == null && this.page <= 1
   }
   get atEnd() {
-    return this.#adjacentIndex(1) == null && this.page >= this.pages - 2
+    if (this.#adjacentIndex(1) != null) return false
+    if (!this.scrolled) return this.page >= this.pages - 2
+    return this.#remainingScroll < 1
+  }
+  get #remainingScroll() {
+    // Scroll extents are rounded to CSS pixels, offsets may be fractional.
+    const box = this.#container
+    const limit = this.#vertical ? box.scrollWidth - box.clientWidth
+      : box.scrollHeight - box.clientHeight
+    return limit - this.start
   }
   #adjacentIndex(dir) {
     if (!dir) return
@@ -1700,8 +1709,8 @@ export class Paginator extends HTMLElement {
     if (this.#prepared && this.#prepared.index !== this.#adjacentIndex(dir) && !this.#motion)
       this.#discardPrepared()
     if (this.scrolled) {
-      const remaining = dir < 0 ? this.start : this.viewSize - this.end
-      if (remaining > 2)
+      const remaining = dir < 0 ? this.start : this.#remainingScroll
+      if (remaining >= 1)
         return this.#scrollTo(this.start + dir * Math.min(remaining, distance ?? this.size), 'page', true)
       return this.#goTo({ index: this.#adjacentIndex(dir), dir, anchor: dir < 0 ? 1 : 0 })
     }

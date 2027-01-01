@@ -17,7 +17,7 @@ import { readingUpdateEvent, type ReadingUpdate } from '../api/readingState';
 import type { CloudNote } from '../api/types';
 import { inspectProgressEvent, noteReceiptEvent, outboxEvent, type Pending } from '../api/readingOutbox';
 
-const SyncInfo = createContext({ problem: '', open: false, show: () => {} });
+const SyncInfo = createContext({ problem: '', offline: false, open: false, show: () => {} });
 
 export function useReadingAlert() {
   return useContext(SyncInfo);
@@ -25,7 +25,7 @@ export function useReadingAlert() {
 
 // Position choices stay available without interrupting a page turn.
 export function ReadingAlert({ home = false }: { home?: boolean }) {
-  const { problem, show } = useReadingAlert();
+  const { problem, offline, show } = useReadingAlert();
   if (!home && !problem) return null;
   const Icon = problem ? CircleAlert : Wifi;
   const label = (problem || '云端已连接') + '，查看同步详情';
@@ -38,7 +38,10 @@ export function ReadingAlert({ home = false }: { home?: boolean }) {
       data-reading-alert={problem ? 'warning' : 'online'}
       onClick={show}
     >
-      <Icon aria-hidden size={home ? 17 : 19} color={problem ? 'var(--anx-error)' : 'var(--anx-primary)'} />
+      <Icon aria-hidden size={home ? 18 : 19} color={problem ? 'var(--anx-error)' : 'var(--anx-primary)'} />
+      {home && <span className={problem ? 'text-xs' : 'text-xs max-[600px]:hidden'}>
+        {offline ? '已断开' : problem ? '待核对' : '已连接'}
+      </span>}
     </button>
   );
 }
@@ -137,6 +140,15 @@ export function ReadingSyncStatus({
       setNow(Date.now());
     };
     update();
+    const recovery = outbox.consumeRecoveryNotice();
+    if (recovery === 'saved') notify('断线前的阅读记录已同步。');
+    if (recovery === 'conflict') notify('断线期间云端位置有变化，请在同步详情中选择阅读位置。');
+    if (recovery === 'failed' || recovery === 'changed') {
+      setFailed(true);
+      notify(recovery === 'changed'
+        ? '登录或书库已切换，未补记上次断线前的阅读记录。'
+        : '部分断线前的阅读记录未能补记，请核对原件、进度和时长。');
+    }
     const readingUpdate = (event: Event) =>
       readingCache.patchQueries(qc, (event as CustomEvent<ReadingUpdate>).detail);
     window.addEventListener(readingUpdateEvent, readingUpdate);
@@ -163,6 +175,13 @@ export function ReadingSyncStatus({
     return () => clearTimeout(timer);
   }, [rows, now]);
 
+  // Adjacent pages of a long book can round to the same whole percentage.
+  function positionLabel(row: Pending, local: boolean) {
+    const here = Number(row.body?.readingPercentage) * 100;
+    const remote = Number(row.conflict?.readingPercentage) * 100;
+    const digits = Math.round(here) === Math.round(remote) ? 3 : 0;
+    return Number((local ? here : remote).toFixed(digits)) + '%';
+  }
   const needsReview = rows.some((r) => r.conflict);
   const problem = failed
     ? '云端未确认修改'
@@ -180,7 +199,7 @@ export function ReadingSyncStatus({
     window.addEventListener('anx:native-conflict', show);
     return () => window.removeEventListener('anx:native-conflict', show);
   }, [show]);
-  const info = useMemo(() => ({ problem, open, show }), [problem, open, show]);
+  const info = useMemo(() => ({ problem, offline, open, show }), [problem, offline, open, show]);
   const leaving = useRef(reading);
   const latest = useRef(problem);
   latest.current = problem;
@@ -262,14 +281,14 @@ export function ReadingSyncStatus({
                           disabled={!!resolving}
                           onClick={() => void resolve(r, 'local')}
                         >
-                          使用当前页面位置（{Math.round(Number(r.body?.readingPercentage) * 100)}%）
+                          {r.interrupted ? '使用断线前的位置' : '使用当前页面位置'}（{positionLabel(r, true)}）
                         </button>
                         <button
                           className="underline"
                           disabled={!!resolving}
                           onClick={() => void resolve(r, 'cloud')}
                         >
-                          使用云端位置（{Math.round(r.conflict.readingPercentage * 100)}%）
+                          使用云端位置（{positionLabel(r, false)}）
                         </button>
                       </div>
                       {resolving === r.id && <p>正在核对进度…</p>}

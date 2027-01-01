@@ -1,9 +1,24 @@
+import type { AiCitation } from '../api/types';
+
 // Match the inline Markdown dialect in lib/service/ai/interactive_reply.dart.
 // Keep the original message untouched for copy, history and older clients.
 const titles = { pick: '选择话题', compare: '对照出处', mindmap: '思维导图', cards: '学习卡片' };
 export type Item = { text: string; depth: number; answer?: string };
 export type ListBlock = { kind: keyof typeof titles; title: string; items: Item[] };
 type Block = { kind: 'markdown'; text: string } | { kind: 'text'; text: string } | ListBlock;
+
+// A duplicate evidence number is ambiguous, including in imported chats.
+// Keep that number unavailable even if a third record has the same index.
+export function citationIndex(citations?: AiCitation[]) {
+  const sources = new Map<number, AiCitation | null>();
+  if (!Array.isArray(citations)) return sources;
+  for (const citation of citations) {
+    const id = citation?.index;
+    if (!Number.isSafeInteger(id) || id < 1) continue;
+    sources.set(id, sources.has(id) ? null : citation);
+  }
+  return sources;
+}
 
 export function citationNumbers(text: string) {
   const result = new Set<number>();
@@ -23,7 +38,6 @@ export function citationNumbers(text: string) {
 }
 
 function list(kind: ListBlock['kind'], body: string): ListBlock | undefined {
-  if (body.length > 32768) return;
   let title: string | undefined;
   const items: Item[] = [];
   for (const raw of body.split('\n')) {
@@ -34,17 +48,15 @@ function list(kind: ListBlock['kind'], body: string): ListBlock | undefined {
       continue;
     }
     const match = /^( *)- +(.+)$/.exec(line);
-    if (!match || items.length >= 64) return;
+    if (!match) return;
     const depth = match[1].length / 2;
     if (
       !Number.isInteger(depth) ||
-      depth > 6 ||
       depth > (items.at(-1)?.depth ?? -1) + 1 ||
       (depth && kind !== 'mindmap')
     )
       return;
     const text = match[2].trim();
-    if (citationNumbers(text).length > 8) return;
     if (kind === 'cards') {
       const split = text.indexOf('=>');
       if (split < 1 || !text.slice(0, split).trim() || !text.slice(split + 2).trim()) return;

@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_sync_core/anx_sync_core.dart';
-import 'package:anx_sync_core/epub.dart';
 import 'package:anx_sync_core/epub_extractor.dart' show validateEpub;
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
@@ -14,6 +13,7 @@ import '../db/cloud_database.dart';
 import '../events/event_bus.dart';
 import '../import/book_importer.dart';
 import '../storage/blob_store.dart';
+import '../storage/fb2_document.dart';
 import '../storage/pdf_tools.dart';
 import 'api_helpers.dart';
 import 'upload_body.dart';
@@ -111,14 +111,13 @@ class EditionRoutes {
     if (!BookImporter.supported(name) || ext == '.cbz') {
       return jsonError(400, 'invalid_edition', 'Unsupported edition.');
     }
-    final limit = ext == '.txt' ? maxTextUploadBytes : maxUploadBytes;
     final token = const Uuid().v4();
     final file = staging == null
         ? File(p.join(store.tmpRoot, '.blob-edition-$token$ext'))
         : stagedFile(staging, name);
     var staged = false;
     try {
-      final stream = uploadBody(req, limit: limit);
+      final stream = uploadBody(req);
       final output = await file.open(mode: FileMode.write);
       try {
         var length = 0;
@@ -156,7 +155,21 @@ class EditionRoutes {
           if (!same) 'otherTitle': db.getBook(duplicate!)?.record.title,
         });
       }
-      await _validate(file, ext);
+      try {
+        await _validate(file, ext);
+      } on FileSystemException {
+        rethrow;
+      } on Fb2Unavailable {
+        return jsonError(503, 'fb2_unavailable', 'Local FB2 parser unavailable.');
+      } catch (_) {
+        final reason = switch (ext) {
+          '.epub' => 'edition_epub_unreadable',
+          '.pdf' => 'edition_pdf_unreadable',
+          '.txt' => 'edition_txt_unreadable',
+          _ => 'invalid_edition',
+        };
+        return jsonError(400, reason, 'Cannot validate the selected edition.');
+      }
       if (db.getBook(key)?.serverSeq != old.serverSeq) throw const _Changed();
       final compatible = ext != '.txt' &&
           old.format == CloudDatabase.inferFormat(name) &&
@@ -268,10 +281,11 @@ class EditionRoutes {
           expectedSha256: expectedSha256);
       var bookFile = original;
       if (plain) {
-        final epub = await convertBookText(
-            await File(store.absolutePath(original.relPath)).readAsBytes(),
+        final epub = await BookImporter.convertText(
+            File(store.absolutePath(original.relPath)),
             name,
-            Directory(store.tmpRoot));
+            store.tmpRoot,
+            original.md5);
         try {
           bookFile = await store.ingestLocalFile(epub, kind: 'book');
         } finally {
@@ -371,9 +385,9 @@ class EditionRoutes {
         if ((await PdfTools.thumbnail(file.path, 1)).isEmpty)
           throw const FormatException();
       case '.txt':
-        readableBookText(await file.readAsBytes());
+        await BookImporter.validateText(file);
       default:
-        await BookImporter.validateDocument(file, ext, edition: true);
+        await BookImporter.validateDocument(file, ext);
     }
   }
 }

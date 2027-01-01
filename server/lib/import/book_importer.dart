@@ -6,10 +6,7 @@ import 'dart:typed_data';
 
 import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:anx_sync_core/epub.dart';
-import 'package:archive/archive.dart';
-import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
-import 'package:xml/xml_events.dart';
 
 import '../db/cloud_database.dart';
 import '../storage/blob_store.dart';
@@ -17,6 +14,13 @@ import '../storage/book_text_extractor.dart';
 import '../storage/comic_archive.dart';
 import '../storage/epub_metadata.dart';
 import '../storage/pdf_tools.dart';
+import '../storage/fb2_document.dart';
+
+class _ExistingText implements Exception {
+  const _ExistingText(this.book, {this.repaired = false});
+  final CloudBookRow book;
+  final bool repaired;
+}
 
 class ImportTargetChanged extends FormatException {
   const ImportTargetChanged.book()
@@ -41,13 +45,31 @@ class BookImporter {
   // free and rechecking the library after any concurrent import commits.
   Future<void> _converting = Future.value();
 
-  static Future<File> _convert(Uint8List bytes, String name, String tmpRoot) =>
-      Isolate.run(() => convertBookText(bytes, name, Directory(tmpRoot)));
+  // Existing TXT editions may have saved CFIs anywhere in a long chapter.
+  // Keep the original layout for every source previously accepted by Web,
+  // both at first import and when repairing a missing copy.
+  static const _legacyTextLayoutBytes = 32 << 20;
+  static Future<File> convertText(
+          File source, String name, String tmpRoot, String md5) =>
+      Isolate.run(() async {
+        if (await source.length() <= _legacyTextLayoutBytes) {
+          return convertBookText(
+              await source.readAsBytes(), name, Directory(tmpRoot));
+        }
+        return convertBookTextFile(source, name, Directory(tmpRoot), md5);
+      });
+
+  static Future<void> validateText(File source) => Isolate.run(() async {
+        if (await source.length() <= _legacyTextLayoutBytes) {
+          readableBookText(await source.readAsBytes());
+        } else {
+          await validateBookTextFile(source);
+        }
+      });
 
   // Check before promotion, away from the HTTP loop. A failed import must
   // leave neither a book nor an unregistered copy of the rejected file.
-  static Future<void> validateDocument(File file, String ext,
-          {bool edition = false}) =>
+  static Future<void> validateDocument(File file, String ext) =>
       Isolate.run(() async {
         try {
           switch (ext) {
@@ -67,7 +89,7 @@ class BookImporter {
               BookTextExtractor.validateMobi(file);
             case '.fb2':
             case '.fb2.zip':
-              _validateFb2(file, ext == '.fb2.zip', edition);
+              await Fb2Document.validate(file, ext == '.fb2.zip');
             case '.epub':
             case '.cbz':
             case '.pdf':
@@ -75,6 +97,8 @@ class BookImporter {
             default:
               throw const FormatException('Unsupported book format');
           }
+        } on Fb2Unavailable {
+          rethrow;
         } on FileSystemException {
           rethrow;
         } catch (_) {
@@ -104,62 +128,6 @@ class BookImporter {
     } finally {
       input.closeSync();
     }
-  }
-
-  static void _validateFb2(File file, bool zipped, bool edition) {
-    // Edition previews already require a complete document up to 128 MiB.
-    // Regular imports can be much larger, e.g. embedded image collections.
-    // Avoid expanding those into memory just to decide whether to save them.
-    final limit = (edition ? 128 : 4) << 20;
-    late final Uint8List bytes;
-    var partial = false;
-    if (zipped) {
-      final input = InputFileStream(file.path);
-      try {
-        final entries = ZipDecoder().decodeStream(input).files;
-        // Match Foliate, including its legacy first-entry fallback.
-        final entry = entries.firstWhere(
-            (f) => f.isFile && f.name.toLowerCase().endsWith('.fb2'),
-            orElse: () => entries.first);
-        if (!entry.isFile || entry.size <= 0) throw const FormatException();
-        if (entry.size > limit) {
-          if (edition) throw const FormatException();
-          return;
-        }
-        bytes = entry.content;
-      } finally {
-        input.closeSync();
-      }
-    } else {
-      final input = file.openSync();
-      try {
-        final size = input.lengthSync();
-        partial = size > limit;
-        if (partial && edition) throw const FormatException();
-        bytes = input.readSync(partial ? limit : size);
-      } finally {
-        input.closeSync();
-      }
-    }
-    // Tags are ASCII even in the Windows-1251 files Foliate can open.
-    final text = utf8.decode(bytes, allowMalformed: true);
-    var depth = 0;
-    var found = false;
-    for (final event in parseEvents(text,
-        validateDocument: !partial, validateNesting: !partial)) {
-      if (event is XmlStartElementEvent) {
-        if (depth == 0) {
-          if (event.localName != 'FictionBook') throw const FormatException();
-          // Long metadata or an image can cross the end of the probe.
-          if (partial) return;
-        }
-        if (depth == 1 && event.localName == 'body') found = true;
-        if (!event.isSelfClosing) depth++;
-      } else if (event is XmlEndElementEvent) {
-        depth--;
-      }
-    }
-    if (!found) throw const FormatException();
   }
 
   // Only an explicit import with the original can bring an expired edition
@@ -238,38 +206,65 @@ class BookImporter {
       throw const FormatException('Different edition');
     }
     if (plain) {
-      final text = bytes ??
-          (upload == null
-              ? await source!.readAsBytes()
-              : await upload
-                  .fold(BytesBuilder(copy: false), (b, chunk) => b..add(chunk))
-                  .then<Uint8List>((b) => b.takeBytes()));
-      final identity = md5.convert(text).toString();
-      if (repair != null && repair.record.fileMd5 != identity) {
-        throw const FormatException('Different edition');
-      }
-      final earlier = _converting;
-      final done = Completer<void>();
-      _converting = done.future;
+      File? epub;
+      Completer<void>? turn;
       try {
-        await earlier;
-        final previous = db.getBook(SyncKeyBuilder.bookKey(
-            fileMd5: identity, filePath: name, title: name));
-        _checkTarget(previous, repairKey, groupKey, format, groupCreatedAt);
-        if (_keep(previous))
-          return (book: previous!, added: false, repaired: false);
-        final epub = await _convert(text, name, store.tmpRoot);
-        try {
-          final originalText = await store.putBytes(text,
-              kind: 'source', originalFileName: name);
-          final blob = await store.ingestLocalFile(epub, kind: 'book');
-          return await _register(blob, name, format, device, repairKey,
-              groupKey, groupCreatedAt, originalText, onCommitted);
-        } finally {
-          if (await epub.exists()) await epub.delete();
+        final originalText = await store.putStream(
+            upload ??
+                (bytes != null ? Stream.value(bytes) : source!.openRead()),
+            kind: 'source',
+            originalFileName: name,
+            expectedMd5: repair?.record.fileMd5,
+            beforePromote: (file, identity) async {
+          // Wait only after receiving all bytes. A duplicate must not
+          // publish an orphan original or allocate a second random EPUB.
+          final earlier = _converting;
+          final done = turn = Completer<void>();
+          _converting = done.future;
+          await earlier;
+          final previous = db.getBook(SyncKeyBuilder.bookKey(
+              fileMd5: identity, filePath: name, title: name));
+          _checkTarget(previous, repairKey, groupKey, format, groupCreatedAt);
+          if (_keep(previous)) {
+            if (previous!.record.isDeleted) throw _ExistingText(previous);
+            final key = previous.record.bookKey;
+            final source = db.db.select('''
+              SELECT sha256, rel_path FROM book_sources
+              JOIN blobs USING(sha256) WHERE book_key=?
+            ''', [key]).firstOrNull;
+            if (source == null) throw _ExistingText(previous);
+            final repaired = await store.restoreTextSource(
+                file, source['rel_path'] as String, source['sha256'] as String);
+            throw _ExistingText(previous, repaired: repaired);
+          }
+          epub = await convertText(file, name, store.tmpRoot, identity);
+        });
+        final blob = await store.ingestLocalFile(epub!, kind: 'book');
+        return await _register(blob, name, format, device, repairKey, groupKey,
+            groupCreatedAt, originalText, onCommitted);
+      } on _ExistingText catch (existing) {
+        final old = existing.book;
+        CloudBookRow current() {
+          final book = db.getBook(old.record.bookKey);
+          if (book == null ||
+              book.record.isDeleted != old.record.isDeleted ||
+              book.fileSha256 != old.fileSha256) {
+            throw const ImportTargetChanged.book();
+          }
+          return book;
         }
+
+        if (!existing.repaired) {
+          return (book: current(), added: false, repaired: false);
+        }
+        return await db.writeTxn(() {
+          final book = current();
+          onCommitted?.call(book, book, true);
+          return (book: book, added: true, repaired: true);
+        });
       } finally {
-        done.complete();
+        turn?.complete();
+        if (epub != null && await epub!.exists()) await epub!.delete();
       }
     }
     final ext = name.toLowerCase().endsWith('.fb2.zip')

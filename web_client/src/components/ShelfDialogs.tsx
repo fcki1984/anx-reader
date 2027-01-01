@@ -8,6 +8,7 @@ import { finishImportReport } from './ImportReport';
 import { notify } from './Notifications';
 import type { CloudBook, CloudGroup, CloudTag } from '../api/types';
 import { TrashActions } from './TrashActions';
+import { BookDescription } from './BookDescription';
 import { BookEdition } from './BookEdition';
 import { BookReadingHistory } from './BookReadingHistory';
 import { useSharedPreferences } from '../theme/sharedPreferences';
@@ -15,11 +16,13 @@ import { embeddedCover } from '../utils/bookCover';
 import { requestOnlineExport } from '../onlineExport';
 import {
   importError,
+  originalDownload,
+  nativeBookName,
   repairAccept,
   readable,
   pageLabel,
   root,
-  shelfPercent,
+  shelfProgressLabel,
   toggleKey,
   shelfFolders,
   inShelf,
@@ -92,8 +95,22 @@ export function shelfError(e: unknown) {
       return '登录状态已变化，请重新打开当前书库后再试。';
     if (e.code === 'sha256_mismatch') return '文件校验不通过，请检查原件后重新选择。';
     if (e.code === 'upload_write_failed') return '服务器未能保存文件，请检查存储空间和写入权限后重试。';
+    if (e.code === 'upload_size_unrepresentable') return '文件过大，网页和服务器无法精确核对文件大小。';
+    if (e.code === 'upload_metadata_too_large') return '上传任务信息超过 16 KiB，请尝试缩短文件名。';
+    if (e.code === 'upload_length_exceeded') return '上传内容超过申报的长度，请检查原文件后重新选择。';
+    if (e.code === 'file_too_large') return '上传请求超过当时允许的大小，请核对文件大小和服务器设置。';
     if (e.code === 'invalid_size' || e.code === 'upload_interrupted')
       return '文件未传完整，请重新选择原文件并重试。';
+    if (e.code === 'inbox_read_failed') return '无法读取所选文件，请检查扫描目录和文件读取权限。';
+    if (e.code === 'fb2_edition_limit') return '解压后的文档超过旧版 FB2 换版校验上限，请在新版重新选择文件。';
+    if (e.code === 'fb2_unavailable') return '本地 FB2 解析程序不可用，请检查服务端程序和可用资源后重试。';
+    if (e.code === 'edition_epub_unreadable') return '无法校验 EPUB 的目录或章节，请检查文件是否完整。';
+    if (e.code === 'edition_pdf_unreadable') return '无法读取 PDF 首页，请检查原件是否加密、损坏或服务器缺少 PDF 工具。';
+    if (e.code === 'edition_txt_unreadable') return 'TXT 正文为空、含无效控制字符或编码无法识别。';
+    if (e.code === 'inbox_changed') return '文件或扫描凭据已变化，请重新扫描后选择。';
+    if (e.code === 'invalid_edition') return '无法读取新版，请检查原件格式和完整性。';
+    if (e.code === 'edition_changed') return '新版、原书或笔记已变化，请重新核对。';
+    if (e.code === 'group_changed') return '导入的文件夹已变化，请重新选择。';
     if (e.code === 'invalid_book') return '文件为空、损坏或不支持此格式。';
     if (e.code === 'different_edition') return '文件与原书内容不符，请选择相同版本的原件。';
     if (e.code === 'book_changed') return '书目已变动，请返回书架或回收站核对。';
@@ -105,17 +122,25 @@ export function shelfError(e: unknown) {
     if (e.code === 'wrong_shelf') return '文件夹不属于当前书架，请重新选择。';
     if (e.code === 'duplicate') return '名称已存在，请换个名字。';
     if (e.status === 410) return '已过 30 天恢复期，请重新导入原件。';
-    if (e.status === 413) return '文件过大，电子书最大 2 GiB，TXT 最大 32 MiB。';
+    if (e.code === 'book_details_too_large') return '书籍详情和封面合计超过 8 MiB，请缩小封面或减少详情内容。';
+    if (e.code === 'book_details_refused') return '书籍详情请求过大，请检查服务器或反向代理的单次请求限制。';
+    if (e.status === 413) return '请求过大，请检查服务器或反向代理的单次请求限制。';
     if (e.status === 409) return '其他设备已修改内容，请重新打开核对。';
   }
   return '操作未完成，请检查连接和文件后重试。';
 }
 
-export function patchDetails(book: CloudBook, patch: Record<string, unknown>) {
-  return requestJson<CloudBook>('/api/books/' + encodeURIComponent(book.bookKey), {
-    method: 'PATCH',
-    body: JSON.stringify({ metaHlc: book.metaHlc, ...patch }),
-  });
+export async function patchDetails(book: CloudBook, patch: Record<string, unknown>) {
+  const body = JSON.stringify({ metaHlc: book.metaHlc, ...patch });
+  try {
+    return await requestJson<CloudBook>('/api/books/' + encodeURIComponent(book.bookKey), { method: 'PATCH', body });
+  } catch (error) {
+    // Older servers used the same code for details and uploads. An upstream
+    // An upstream 413 alone doesn't tell us the actual request size limit.
+    if (error instanceof ApiError && error.status === 413 && error.code === 'file_too_large')
+      throw new ApiError(413, 'book_details_refused', '书籍详情请求过大。');
+    throw error;
+  }
 }
 
 export function TagChoice({ tag, selected, click }: { tag: CloudTag; selected: boolean; click: () => void }) {
@@ -202,6 +227,7 @@ export function BookDetail({
   }, [error]);
   const plainText = ['txt', 'md', 'markdown'].includes(book.format.toLowerCase());
   const original = libraryUrl('/api/books/' + encodeURIComponent(book.bookKey) + '/original');
+  const { fileName, mimeType } = originalDownload(book, title);
   const dirty =
     title !== book.title ||
     author !== book.author ||
@@ -350,19 +376,11 @@ export function BookDetail({
             新建标签
           </button>
         </div>
-        <label className="block">
-          简介
-          <textarea
-            className={field}
-            rows={3}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-          />
-        </label>
+        <BookDescription initial={description} onChange={setDescription} className={field} />
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="min-w-0 [overflow-wrap:anywhere]">
             {book.convertedFromTxt ? 'TXT 转 EPUB' : book.format.toUpperCase()} · {pageLabel(book)}已读{' '}
-            {shelfPercent(book)}% · {formatDuration(book.totalReadingSeconds)}
+            {shelfProgressLabel(book)} · {formatDuration(book.totalReadingSeconds)}
           </span>
           <button
             className="min-h-9 text-[var(--anx-primary)]"
@@ -424,35 +442,16 @@ export function BookDetail({
           {book.hasFile && (
             <a
               href={original}
-              download={
-                title +
-                (book.convertedFromTxt
-                  ? '.txt'
-                  : book.filePath.endsWith('.fb2.zip')
-                    ? '.fb2.zip'
-                    : '.' + (book.filePath.split('.').pop() || book.format))
-              }
+              download={fileName}
               className={pill}
               onClick={(event) => {
                 event.preventDefault();
-                const fileName = title +
-                  (book.convertedFromTxt
-                    ? '.txt'
-                    : book.filePath.endsWith('.fb2.zip')
-                      ? '.fb2.zip'
-                      : '.' + (book.filePath.split('.').pop() || book.format));
                 void requestOnlineExport({
                   kind: 'bookOriginal',
                   bookKey: book.bookKey,
                   expectedSha256: book.fileSha256 || '',
-                  fileName,
-                  mimeType: book.convertedFromTxt || plainText
-                    ? 'text/plain'
-                    : book.format === 'pdf'
-                      ? 'application/pdf'
-                      : book.format === 'cbz'
-                        ? 'application/zip'
-                        : 'application/epub+zip',
+                  fileName: nativeBookName(fileName),
+                  mimeType,
                 }, () => {
                   const anchor = document.createElement('a');
                   anchor.href = original;
@@ -489,10 +488,10 @@ export function BookDetail({
               void run(
                 () =>
                   patchDetails(book, {
-                    title: title.trim(),
-                    author,
-                    description,
-                    rating,
+                    ...(title.trim() === book.title ? {} : { title: title.trim() }),
+                    ...(author === book.author ? {} : { author }),
+                    ...(description === (book.description ?? '') ? {} : { description }),
+                    ...(rating === book.rating ? {} : { rating }),
                     ...(groupKey === book.groupKey ? {} : { groupKey }),
                     ...(image || restore
                       ? {

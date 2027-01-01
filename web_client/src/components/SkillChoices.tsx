@@ -136,7 +136,6 @@ export function SkillTrial({ method, config }: { method: string; config?: CloudS
         placeholder="粘贴一段文字，再说明要做什么"
         value={sample}
         disabled={busy}
-        maxLength={8000}
         rows={3}
         onChange={(e) => setSample(e.target.value)}
       />

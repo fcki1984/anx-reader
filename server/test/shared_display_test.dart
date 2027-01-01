@@ -282,6 +282,88 @@ void main() {
         'reading-data/corrections/synthetic/resolve', {'stamp': 'invalid'}, 404);
   });
 
+  test('long model and translation instructions survive native and web readback',
+      () async {
+    final prompt = '说明' * 18000 + '末字';
+    for (final (group, field) in [
+      ('ai', 'aiCustomSystemPrompt'),
+      ('translation', 'translationRequirements'),
+    ]) {
+      await patch(group, {field: prompt});
+      expect((await read('preferences/values/$group'))['values'][field], prompt);
+      final entries = (await read('sync/preferences/group_$group'))['payload']['entries'];
+      expect(ThoughtVersions.fromJson(entries[field]).visible, jsonEncode(prompt));
+    }
+  });
+
+  for (final kind in ['roles', 'skills']) {
+    test('$kind long versions preserve the native batch, replay and offline edits',
+        () async {
+      const id = 'changed';
+      const other = 'still_short';
+      final brief = {'name': '常规', 'body': '完整的短指令'};
+      final long = {'name': '名' * 90 + '末', 'body': '文' * 20000 + '尾'};
+      final old = ThoughtVersions.initial(
+          app.db.nextServerHlc(nodeId: 'native'), jsonEncode(brief));
+      final another = ThoughtVersions.initial(app.db.nextServerHlc(nodeId: 'native'),
+          jsonEncode({'name': '可读', 'body': '短内容'}));
+      Future<http.Response> upload(ThoughtVersions change) =>
+          http.put(base.resolve('sync/reading-data/$kind'), headers: headers,
+              body: jsonEncode({'records': {id: change.toJson(), other: another.toJson()}}));
+      expect((await upload(old)).statusCode, 200);
+      Future<Map> item() async => (await read('reading-data/$kind'))['items']
+          .singleWhere((v) => v['id'] == id);
+      Future<Map> native({bool capable = false}) async {
+        final arg = capable ? '?longCatalog=1' : '';
+        final bundle = await read('sync/reading-data/$kind$arg');
+        expect(bundle['version'], 1);
+        expect(bundle['kind'], kind);
+        final records = bundle['records'] as Map;
+        for (final entry in records.entries) {
+          for (final raw in ThoughtVersions.fromJson(entry.value).heads.values) {
+            ReadingRecord.validate(kind, entry.key, raw, longCatalog: capable);
+          }
+        }
+        return records;
+      }
+      expect(await native(), hasLength(2));
+      final revision = (await item())['revision'];
+      final saved = await http.put(base.resolve('reading-data/$kind/$id'),
+          headers: {...headers, 'x-anx-item-revision': revision},
+          body: jsonEncode({'data': long}));
+      expect(saved.statusCode, 200, reason: saved.body);
+      expect((await item())['data'], long);
+      final current = ThoughtVersions.fromJson((await native(capable: true))[id]);
+      expect(jsonDecode(current.visible!), long);
+      expect(() => ReadingRecord.validate(kind, id, current.visible), throwsFormatException);
+      expect((await native()).keys, [other]);
+      final seq = app.db.latestSeq;
+      expect((await upload(old)).statusCode, 200);
+      expect(app.db.latestSeq, seq);
+      final stale = current.write(app.db.nextServerHlc(nodeId: 'native'), null);
+      expect((await upload(stale)).statusCode, 400);
+      expect((await item())['data'], long);
+      final offline = old.write(app.db.nextServerHlc(nodeId: 'native'),
+          kind == 'roles' ? null : jsonEncode(brief));
+      expect((await upload(offline)).statusCode, 200);
+      final pending = await item();
+      expect(pending['hasConflict'], isTrue);
+      expect((await native()).keys, [other]);
+      final choices = (pending['conflictVersions'] as List);
+      expect(choices, hasLength(2));
+      final chosen = choices.singleWhere((v) => v['data']?['name'] == long['name']);
+      expect(chosen['data'], long);
+      await resolveVersion('reading-data/$kind/$id/resolve', {'stamp': chosen['stamp']},
+          200, revision: pending['revision']);
+      expect((await item())['data'], long);
+      final restore = await http.put(base.resolve('reading-data/$kind/$id'),
+          headers: {...headers, 'x-anx-item-revision': (await item())['revision']},
+          body: jsonEncode({'data': brief}));
+      expect(restore.statusCode, 200);
+      expect(ThoughtVersions.fromJson((await native())[id]).visible, jsonEncode(brief));
+    });
+  }
+
   const personal = {
     'roles': 'role_a',
     'skills': 'skill_a',

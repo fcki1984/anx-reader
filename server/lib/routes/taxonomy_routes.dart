@@ -660,8 +660,7 @@ class TaxonomyRoutes {
     final undo = data['undo'];
     final operation = data['seq'];
     if (undo != null) {
-      // The combined time of several writers can exceed the 24-hour
-      // manual-entry limit. An undo cannot exceed what was cleared.
+      // An undo cannot exceed what was cleared, even across writers.
       final cleared = {
         for (final row in db.db.select(
           'SELECT date, SUM(cleared_seconds) AS total FROM reading_time_cleared '
@@ -754,11 +753,11 @@ class TaxonomyRoutes {
         !_validDate(date) ||
         seconds is! int ||
         seconds < 0 ||
-        seconds > 86400) {
+        seconds > 9007199254740991) {
       return jsonError(
         400,
         'invalid_reading_time',
-        'bookKey, YYYY-MM-DD date, and seconds in 0..86400 are required.',
+        'bookKey, YYYY-MM-DD date, and nonnegative safe integer seconds are required.',
       );
     }
     if (db.getBook(bookKey) == null) {

@@ -19,6 +19,7 @@ interface ProgressReceipt {
 }
 export interface Pending extends ReadingWrite {
   conflict?: ProgressReceipt;
+  interrupted?: boolean;
   notBefore?: number;
   id: string;
   created: number;
@@ -35,6 +36,7 @@ export function operationId() {
   );
 }
 export const readingTab = operationId();
+export const interruptReadingEvent = 'anx:interrupt-reading';
 export const inspectProgressEvent = 'anx:inspect-progress';
 export const resolvedProgressEvent = 'anx:resolved-progress';
 export const noteReceiptEvent = 'anx:note-receipt';
@@ -54,8 +56,14 @@ function positionOf(value: unknown): value is Position {
   return !!pos && typeof pos.lastReadPosition === 'string' && Number.isFinite(pos.readingPercentage);
 }
 
-// Only a live undo window and an explicit choice between two reading positions
-// can outlast the initiating call. Neither survives a lost connection or reload.
+// The clock gets one synchronous chance to close a foreground interval and
+// flush a debounced turn. Offline calls outside that boundary still fail.
+let capturing = false;
+export function captureInterruptedReading(finish: () => void) {
+  capturing = true;
+  try { finish(); } finally { capturing = false; }
+}
+
 export function readingOutbox(
   scope: () => string | undefined,
   send: Sender,
@@ -83,7 +91,47 @@ export function readingOutbox(
   let epoch = connectionEpoch();
   let generation = 0;
 
-  function reset() {
+  // Keep the original operation IDs for unacknowledged intervals. These
+  // records live only in this page, across a network loss in the same login.
+  const charging = new Map<string, Pending>();
+  const interrupted = new Map<string, Pending>();
+  let owner: string | undefined;
+  let recoveryNotice: 'saved' | 'conflict' | 'failed' | 'changed' | undefined;
+  function warnBeforeLeave(e: BeforeUnloadEvent) {
+    e.preventDefault();
+    e.returnValue = true;
+  }
+  function hold(item: Pending, replace = false) {
+    if (!activeScope || (owner && owner !== activeScope)) return;
+    owner = activeScope;
+    const time = item.kind === 'reading-time';
+    const id = time ? 'time:' + item.id : 'progress:' + item.key;
+    if (replace || !interrupted.has(id)) interrupted.set(id, time ? item : {
+      ...item,
+      body: {
+        baseProgressHlc: choices.has(item.key) ? undefined : versions.get(item.key)?.progressHlc,
+        ...item.body,
+      },
+    });
+    window.addEventListener('beforeunload', warnBeforeLeave);
+  }
+  function clearInterrupted() {
+    owner = undefined;
+    interrupted.clear();
+    recoveryNotice = undefined;
+    window.removeEventListener('beforeunload', warnBeforeLeave);
+  }
+
+  function reset(event?: Event) {
+    if (event?.type === 'offline' || !cloudAvailable() || !navigator.onLine) {
+      // All of these listeners target window. Their order differs between
+      // browsers. Close the clock explicitly before losing the base revision.
+      window.dispatchEvent(new Event(interruptReadingEvent));
+      for (const item of charging.values()) hold(item);
+      for (const move of moves.values()) hold(move.next ?? move.current);
+      for (const item of choices.values()) hold(item);
+    }
+    charging.clear();
     generation++;
     activeScope = scope();
     epoch = connectionEpoch();
@@ -178,6 +226,7 @@ export function readingOutbox(
       key,
       created: Date.now(),
       body: { ...body, fileSha256, lastReadPosition, readingPercentage },
+      interrupted: interrupted.has('progress:' + key) || (previous?.interrupted && previous.body === body),
       conflict: {
         title: remote.title ?? (reading?.key === key ? reading.title : previous?.conflict?.title),
         lastReadPosition: remote.lastReadPosition,
@@ -228,7 +277,11 @@ export function readingOutbox(
       return;
     }
     remember(key, receipt);
-    offer(key, active.position, receipt, choice?.body);
+    // After reconnect, the newly opened reader shows the cloud position.
+    // Preserve the unsent turn through further SSE updates until a real turn
+    // or an explicit choice replaces it.
+    const local = choice?.interrupted && positionOf(choice.body) ? choice.body : active.position;
+    offer(key, local, receipt, choice?.body);
   }
 
   async function request(start: number, url: string, init: RequestInit, choice?: Pending) {
@@ -387,10 +440,88 @@ export function readingOutbox(
     });
   }
 
+  async function sendTime(item: Pending, start: number) {
+    charging.set(item.id, item);
+    try {
+      const receipt = await request(start, '/api/books/' + encodeURIComponent(item.key) + '/reading-time', {
+        method: 'POST',
+        headers: { 'X-Anx-Operation': item.id, 'X-Anx-Tab': readingTab },
+        body: JSON.stringify(item.body),
+        keepalive: true,
+      }) as { totalReadingSeconds: number; seq: number; ok: boolean };
+      check(start);
+      if (!receipt?.ok || !Number.isSafeInteger(receipt.totalReadingSeconds) || !Number.isFinite(receipt.seq))
+        throw Error('云端未确认阅读时长。');
+      receive?.(item.key, { totalReadingSeconds: receipt.totalReadingSeconds, seq: receipt.seq });
+      return item.id;
+    } finally {
+      if (start === generation) charging.delete(item.id);
+    }
+  }
+
+  // Called after /me and the new web-state snapshot, before showing the
+  // reader. An online event alone cannot establish identity or freshness.
+  async function recover(onPosition?: (item: Pending) => void) {
+    if (!interrupted.size || !current()) return;
+    if (activeScope !== owner) {
+      clearInterrupted();
+      recoveryNotice = 'changed';
+      return;
+    }
+    const start = generation;
+    const books = new Map<string, ProgressReceipt>();
+    let failed = false;
+    for (const [id, item] of interrupted) {
+      const { key, body } = item;
+      try {
+        let book = books.get(key);
+        if (!book) {
+          const data = await request(start, '/api/books/' + encodeURIComponent(key), { method: 'GET', cache: 'no-store' });
+          check(start);
+          book = progressReceipt(data);
+          if ((data as CloudBook).bookKey !== key) throw Error('书籍已变化');
+          books.set(key, book);
+        }
+        if ((book.fileSha256 || '') !== (body?.fileSha256 || '')) throw Error('原件已变化');
+        if (item.kind === 'reading-time') {
+          await sendTime(item, start);
+        } else if (positionOf(body)) {
+          remember(key, book);
+          if (body.lastReadPosition === book.lastReadPosition &&
+              (body.readingPercentage === book.readingPercentage || item.body?.baseProgressHlc !== book.progressHlc)) {
+            onPosition?.(item);
+          } else if (item.body?.baseProgressHlc !== book.progressHlc) {
+            // A concurrent move or a choice that was already open before
+            // disconnect is still a choice, even after reloading the book.
+            offer(key, body, book, body);
+          } else if (await move(item, start)) {
+            onPosition?.(item);
+          }
+        }
+        check(start);
+      } catch {
+        // If the connection dropped again, keep this and all later records.
+        check(start);
+        failed = true;
+      }
+      interrupted.delete(id);
+    }
+    clearInterrupted();
+    recoveryNotice = failed ? 'failed' : choices.size ? 'conflict' : 'saved';
+  }
+
   async function saveWithId(write: ReadingWrite, onNote?: (note: CloudNote) => void) {
+    const item: Pending = { ...write, id: operationId(), created: Date.now() };
+    if (item.kind === 'reading-time') {
+      item.body = { ...item.body, idempotencyKey: 'web-time-' + item.id };
+      if (capturing) {
+        hold(item);
+        return item.id;
+      }
+    }
     if (!current()) throw Error('无法连接云库，未提交修改。');
     const start = generation;
-    const item: Pending = { ...write, id: operationId(), created: Date.now() };
+    if (item.kind === 'reading-time') return sendTime(item, start);
     if (item.kind === 'progress') {
       await move(item, start);
       return item.id;
@@ -398,12 +529,10 @@ export function readingOutbox(
     if (item.kind === 'notes' && item.body?.type === 'thought') {
       item.body = { ...item.body, clientThoughtId: operationId() };
     }
-    if (item.kind === 'reading-time') item.body = { ...item.body, idempotencyKey: 'web-time-' + item.id };
     if (item.body?.branch) await waitForUndo(item, start);
     const key = encodeURIComponent(item.key);
     const routes = {
       opened: ['POST', '/api/books/' + key + '/opened'],
-      'reading-time': ['POST', '/api/books/' + key + '/reading-time'],
       notes: ['POST', '/api/books/' + key + '/notes'],
       edit: ['PUT', '/api/notes/' + key],
       delete: ['DELETE', '/api/notes/' + key],
@@ -411,7 +540,7 @@ export function readingOutbox(
     };
     const [method, url] = routes[item.kind];
     const headers = new Headers({ 'X-Anx-Operation': item.id });
-    const visit = item.kind === 'opened' || item.kind === 'reading-time';
+    const visit = item.kind === 'opened';
     if (visit) headers.set('X-Anx-Tab', readingTab);
     if (item.base != null) headers.set('X-Anx-Base-Seq', String(item.base));
     const result = await request(start, url, {
@@ -425,11 +554,6 @@ export function readingOutbox(
       const receipt = result as { lastReadAtIso?: string };
       if (!Number.isFinite(Date.parse(receipt?.lastReadAtIso ?? ''))) throw Error('云端未确认最近阅读时间。');
       receive?.(item.key, { lastReadAtIso: receipt.lastReadAtIso });
-    } else if (item.kind === 'reading-time') {
-      const receipt = result as { totalReadingSeconds: number; seq: number; ok: boolean };
-      if (!receipt?.ok || !Number.isFinite(receipt.totalReadingSeconds) || !Number.isFinite(receipt.seq))
-        throw Error('云端未确认阅读时长。');
-      receive?.(item.key, { totalReadingSeconds: receipt.totalReadingSeconds, seq: receipt.seq });
     } else {
       const note = result as CloudNote & { ok?: boolean; seq?: number; preserved?: CloudNote };
       const removing = item.kind === 'delete' || item.kind === 'remove-mark';
@@ -467,6 +591,10 @@ export function readingOutbox(
     await saveWithId(write);
   }
   async function updateProgress(key: string, body: Record<string, unknown>) {
+    if (capturing) {
+      hold({ kind: 'progress', key, body, id: operationId(), created: Date.now() }, true);
+      return false;
+    }
     if (!current()) throw Error('无法连接云库，未提交阅读进度。');
     const start = generation;
     const result = await move({ kind: 'progress', key, body, id: operationId(), created: Date.now() }, start);
@@ -476,6 +604,14 @@ export function readingOutbox(
 
   return {
     connected: current,
+    recover,
+    clearInterrupted,
+    hasInterrupted: () => interrupted.size > 0,
+    consumeRecoveryNotice() {
+      const message = recoveryNotice;
+      recoveryNotice = undefined;
+      return message;
+    },
     async settle() {
       const first = generation;
       const limit = Date.now() + 26000;
@@ -483,7 +619,7 @@ export function readingOutbox(
         // A successful undo or its expiry can start another HTTP request
         // in a microtask. Let that continuation run before checking again.
         await new Promise(resolve => window.setTimeout(resolve, 16));
-        if (!current() || first !== generation || choices.size) return false;
+        if (!current() || first !== generation || choices.size || interrupted.size) return false;
         if (!moves.size && !requests.size && !undo.size) return true;
       } while (Date.now() < limit);
       return false;

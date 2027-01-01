@@ -8,6 +8,7 @@ import 'package:sqlite3/sqlite3.dart';
 
 import '../db/cloud_database.dart';
 import '../services/service_log.dart';
+import '../services/daily_retry.dart';
 
 enum BackupError implements Exception {
   busy,
@@ -40,7 +41,7 @@ class HotBackups {
   final ServiceLog? logs;
   final _BackupFiles _files;
   final DateTime Function() _clock;
-  bool _closed = false;
+  bool _closed = false, _checking = false;
   Timer? _timer;
   Completer<void>? _active;
   Map<String, dynamic> _schedule = {
@@ -83,13 +84,14 @@ class HotBackups {
         offset > 840 ||
         count is! int ||
         count < 1 ||
-        count > 365 ||
         revision is! int ||
         revision < 0) {
       throw const FormatException();
     }
     if (revision != _schedule['revision']) throw BackupError.changed;
-    if (_closed || _active != null) throw BackupError.busy;
+    // Turning the timer off is safe even while a snapshot is being
+    // published. Never cancel SQLite mid-copy or start another one.
+    if (_closed || (_active != null && enabled)) throw BackupError.busy;
     _save({
       'revision': revision + 1,
       'enabled': enabled,
@@ -105,60 +107,93 @@ class HotBackups {
 
   void _arm() {
     _timer?.cancel();
-    if (_closed || !_schedule['enabled']) return;
+    if (_closed || _checking || !_schedule['enabled']) return;
     final int delay = _schedule['nextRunMs'] - _clock().millisecondsSinceEpoch;
     _timer = Timer(Duration(milliseconds: delay), check);
   }
 
-  void _record(String state, int at, {int? next}) {
-    _save({
-      ..._schedule,
-      if (next != null) 'nextRunMs': next,
-      'last': {'state': state, 'atMs': at},
-    });
-  }
-
   Future<void> check() async {
-    if (_closed || !_schedule['enabled']) return;
+    if (_closed || _checking || !_schedule['enabled']) return;
     final now = _clock(), at = now.millisecondsSinceEpoch;
-    if (at < _schedule['nextRunMs']) {
+    final int due = _schedule['nextRunMs'];
+    if (at < due) {
       _arm();
       return;
     }
-    // Reserve tomorrow before touching the filesystem. Even after several
-    // missed days or a restart during VACUUM, run at most once for this slot.
+    _timer?.cancel();
+    _checking = true;
+    final watch = Stopwatch()..start();
+    final slot = _next(now, _schedule['time'], _schedule['utcOffsetMinutes']) -
+        Duration.millisecondsPerDay;
+    // A receipt from an older slot cannot satisfy a later day's backup.
+    final previous = _schedule['dueAtMs'] as int? ?? due;
+    final pending = previous < slot ? slot : previous;
+    if (previous < slot) {
+      _schedule = {..._schedule}
+        ..remove('snapshotName')
+        ..remove('failures');
+    }
+    final failures = _schedule['failures'] as int? ?? 0;
+    // A catch-up may run across today's scheduled time. Compute the next
+    // slot from the attempt's start, so an elapsed slot stays due.
+    final nextSlot = slot + Duration.millisecondsPerDay;
+    Map<String, dynamic> state(String result, int next) => {
+          ..._schedule,
+          if (_schedule['enabled']) 'nextRunMs': next,
+          'last': {'state': result, 'atMs': at},
+        };
     try {
-      final busy = _active != null;
-      _record(busy ? 'busy' : 'running', at,
-          next: _next(now, _schedule['time'], _schedule['utcOffsetMinutes']));
-      if (busy) {
-        logs?.record(LogCategory.backup, durationMs: 0, code: 'failed');
-      } else {
-        await _exclusive(() async {
-          final watch = Stopwatch()..start();
-          var state = 'success';
-          try {
-            await _files.create(now, retain: _schedule['maxCount']);
-          } catch (_) {
-            state = 'failed';
-          }
-          logs?.record(LogCategory.backup,
-              durationMs: watch.elapsedMilliseconds,
-              code: state == 'success' ? null : 'failed');
-          _record(state, at);
+      if (_active != null) {
+        _save({
+          ...state('busy', retryAt(at, nextSlot, 0)),
+          'dueAtMs': pending,
         });
+        return;
       }
-      _arm();
+      await _exclusive(() async {
+        final count = _schedule['maxCount'] as int;
+        final name = _schedule['snapshotName'] as String?;
+        // A crash can happen after publication but before rotation or saving
+        // the receipt. Verify our own exact file before doing another VACUUM.
+        if (name == null || !await _files.resume(name, count)) {
+          if (!_schedule['enabled']) return;
+          _save({
+            ...state('running', at),
+            'dueAtMs': pending,
+            'snapshotName': _BackupFiles.scheduledName(now),
+          });
+          // A rejected receipt cannot count towards the number of good
+          // copies to retain when its replacement is published.
+          await _files.create(now, retain: count, rejected: name);
+        }
+        final completed = state('success', nextSlot)
+          ..remove('dueAtMs')
+          ..remove('snapshotName')
+          ..remove('failures');
+        _save(completed);
+        logs?.record(LogCategory.backup, durationMs: watch.elapsedMilliseconds);
+      });
     } catch (_) {
-      // A full disk can even prevent saving the reservation. Don't start
-      // work without it or spin on an expired timer.
-      _schedule = {
-        ..._schedule,
-        'last': {'state': 'failed', 'atMs': at}
+      // The persisted due time remains recoverable even if a full disk
+      // prevents recording the failure or the initial reservation.
+      final failed = {
+        ...state('failed',
+            retryAt(_clock().millisecondsSinceEpoch, nextSlot, failures + 1)),
+        if (_schedule['enabled']) ...{
+          'dueAtMs': pending,
+          'failures': failures + 1,
+        },
       };
-      logs?.record(LogCategory.backup, durationMs: 0, code: 'failed');
-      _timer?.cancel();
-      if (!_closed) _timer = Timer(const Duration(minutes: 1), check);
+      try {
+        _save(failed);
+      } catch (_) {
+        _schedule = failed;
+      }
+      logs?.record(LogCategory.backup,
+          durationMs: watch.elapsedMilliseconds, code: 'failed');
+    } finally {
+      _checking = false;
+      _arm();
     }
   }
 
@@ -220,7 +255,7 @@ class _BackupFiles {
 
   // Never identify a backup from its filename alone. A renamed file or a
   // legacy snapshot renamed to look scheduled must not enter rotation.
-  Map<String, dynamic>? _inspect(String name) {
+  Map<String, dynamic>? _inspect(String name, {bool verify = false}) {
     final match = _pattern.firstMatch(name);
     if (match == null) return null;
     final created =
@@ -244,6 +279,9 @@ class _BackupFiles {
         if (meta['pending_restore'] != '1' ||
             meta['library_id'] != library ||
             meta['hot_backup_name'] != (match[1] == null ? null : name)) {
+          return null;
+        }
+        if (verify && db.select('PRAGMA quick_check(1)').single[0] != 'ok') {
           return null;
         }
         return {
@@ -282,10 +320,34 @@ class _BackupFiles {
     File(p.join(root, name)).deleteSync();
   }
 
-  Future<Map<String, dynamic>> create(DateTime now, {int? retain}) =>
-      Isolate.run(() => _create(now, retain));
+  static String scheduledName(DateTime now) =>
+      'anx_cloud_scheduled_${_stamp(now)}.db';
 
-  Map<String, dynamic> _create(DateTime now, int? retain) {
+  Future<bool> resume(String name, int retain) => Isolate.run(() {
+        if (!_directory()) return false;
+        final row = _inspect(name, verify: true);
+        if (row == null || row['type'] != 'scheduled') return false;
+        _rotate(row['createdAtMs'], retain);
+        return true;
+      });
+
+  void _rotate(int createdAtMs, int retain, {String? rejected}) {
+    // When restoring an older snapshot or after clock rollback, the
+    // directory can already contain newer editions. Never rotate those.
+    final previous = list().where((item) =>
+        item['type'] == 'scheduled' &&
+        item['fileName'] != rejected &&
+        item['createdAtMs'] < createdAtMs);
+    for (final old in previous.skip(retain - 1)) {
+      _remove(old['fileName']);
+    }
+  }
+
+  Future<Map<String, dynamic>> create(DateTime now,
+          {int? retain, String? rejected}) =>
+      Isolate.run(() => _create(now, retain, rejected));
+
+  Map<String, dynamic> _create(DateTime now, int? retain, String? rejected) {
     _directory(create: true);
     final type = retain == null ? 'manual' : 'scheduled';
     final name = 'anx_cloud_${type}_${_stamp(now)}.db';
@@ -323,14 +385,7 @@ class _BackupFiles {
     }
     final row = _inspect(name);
     if (row == null) throw StateError('Backup not readable');
-    if (retain != null) {
-      // Always protect the newly published file, even after a clock change.
-      final previous = list().where(
-          (item) => item['type'] == 'scheduled' && item['fileName'] != name);
-      for (final old in previous.skip(retain - 1)) {
-        _remove(old['fileName']);
-      }
-    }
+    if (retain != null) _rotate(row['createdAtMs'], retain, rejected: rejected);
     return {...row, 'latestSeq': latestSeq};
   }
 }

@@ -81,7 +81,8 @@ class SemanticIndex {
   bool _opened = false;
   bool _closed = false;
   int _epoch = 0;
-  bool _pause = false;
+  static const _pausedModel = 'search_semantic_paused';
+  late bool _pause = db.getMeta(_pausedModel) == selected?.key;
   IndexTask? _lastTask;
   IndexTask taskFor(SemanticModel model) =>
       _lastTask?.kind == model.key ? _lastTask! : IndexTask(db, model.key);
@@ -95,6 +96,7 @@ class SemanticIndex {
   }
 
   bool get paused => _pause;
+  bool get buildInterrupted => _error != null;
   bool get hasErrors => _error != null || (_lastTask?.failed ?? 0) > 0;
   bool get running => _task != null;
   Future<void> get idle => _task ?? Future.value();
@@ -355,7 +357,10 @@ class SemanticIndex {
   }
 
   Future<void> change(String action, String modelKey,
-      {String? book, int? batch, Map<String, String>? selection}) async {
+      {String? book,
+      int? batch,
+      Map<String, String>? selection,
+      bool Function()? active}) async {
     final m = SemanticModel.values.where((m) => m.key == modelKey).firstOrNull;
     if (_closed) throw const SemanticUnavailable('书库已关闭。');
     if (m != null &&
@@ -392,6 +397,7 @@ class SemanticIndex {
     if (action == 'pause') {
       if (!running || selected != m)
         throw const SemanticUnavailable('任务已变化，请刷新。');
+      db.setMeta(_pausedModel, modelKey);
       _pause = true;
       return;
     }
@@ -426,13 +432,14 @@ class SemanticIndex {
               [m.key, if (book != null) book]);
         }
       }
-      _reset();
+      _error = null;
+      _lastTask = null;
       return;
     }
     final epoch = _epoch;
     if (m == null ? modelKey != 'off' : !await files.available(m))
       throw const SemanticUnavailable('模型未安装或文件校验失败。');
-    if (_closed || _epoch != epoch || running)
+    if (_closed || _epoch != epoch || running || active?.call() == false)
       throw const SemanticUnavailable('已有任务或模型已变化，请刷新。');
     if (action == 'select') {
       _epoch++;
@@ -458,7 +465,7 @@ class SemanticIndex {
     _epoch++;
     _reset();
     _lastTask = IndexTask(db, m.key)..start();
-    _task = _build(m, sources, action == 'rebuild')
+    _task = _build(m, sources, action == 'rebuild', active)
         .whenComplete(_lastTask!.finish)
         .catchError((Object error) {
       _error = '建索引中断，请检查模型和剩余空间后继续。';
@@ -471,14 +478,15 @@ class SemanticIndex {
   void _reset() {
     _error = null;
     _lastTask = null;
+    if (db.getMeta(_pausedModel).isNotEmpty) db.setMeta(_pausedModel, '');
     _pause = false;
   }
 
-  Future<void> _build(
-      SemanticModel model, List<_Source> sources, bool force) async {
+  Future<void> _build(SemanticModel model, List<_Source> sources, bool force,
+      bool Function()? active) async {
     final batchLimit = batchSize;
     for (final original in sources) {
-      if (_closed || _pause) return;
+      if (_closed || _pause || active?.call() == false) return;
       _current = original.title;
       var encoding = false;
       void fail(String reason, {String? state}) {
@@ -500,7 +508,7 @@ class SemanticIndex {
         if (original.format != 'epub' && !_valid(original)) {
           await prepareBook(original.book);
         }
-        if (_closed || _pause) return;
+        if (_closed || _pause || active?.call() == false) return;
         final source = _sources(original.book).firstOrNull;
         if (source == null ||
             source.sha != original.sha ||
@@ -528,8 +536,8 @@ class SemanticIndex {
                   )
               ]
             : _indexedPassages(source.book);
-        final total = await _countChunks(chunks);
-        if (_closed || _pause) return;
+        final total = await _countChunks(chunks, active);
+        if (_closed || _pause || active?.call() == false) return;
         if (!_same(source)) {
           fail('提取期间原件或页文字已变化，请刷新后重试。');
           continue;
@@ -551,7 +559,7 @@ class SemanticIndex {
         }
         final iterator = chunks.skip(offset).iterator;
         while (offset < total) {
-          if (_closed || _pause) return;
+          if (_closed || _pause || active?.call() == false) return;
           final batch = <_Chunk>[];
           while (batch.length < batchLimit && iterator.moveNext()) {
             batch.add(iterator.current);
@@ -625,13 +633,14 @@ class SemanticIndex {
   // Count with the same splitter used for encoding. Paginate SQLite reads
   // so large originals do not need a second in-memory copy, and never hold
   // a cursor on the shared library connection while waiting for the model.
-  Future<int> _countChunks(Iterable<_Chunk> chunks) async {
+  Future<int> _countChunks(
+      Iterable<_Chunk> chunks, bool Function()? active) async {
     if (chunks is List<_Chunk>) return chunks.length;
     var total = 0;
     for (final _ in chunks) {
       if (++total % 48 == 0) {
         await Future<void>.delayed(Duration.zero);
-        if (_closed || _pause) break;
+        if (_closed || _pause || active?.call() == false) break;
       }
     }
     return total;

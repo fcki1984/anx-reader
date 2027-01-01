@@ -387,6 +387,30 @@ void main() {
     expect(db.listBooks().length, 15);
     expect(db.getBook(key)!.fileSha256, now.fileSha256);
   });
+  test('large description and cover commit once with their original version',
+      () async {
+    await seedShelf(app, count: 2);
+    final key = comicKey(1);
+    final original = app.db.getBook(key)!;
+    final description = '书' * 2800000 + '尾标🪶';
+    final body = {
+      'metaHlc': original.record.metaHlc.encode(),
+      'description': description,
+      'coverJpeg': base64Encode(img.encodeJpg(img.Image(width: 4, height: 7))),
+    };
+    final saved = await send('PATCH', 'books/$key', body);
+    expect(saved.statusCode, 200);
+    expect(data(saved)['description'], description);
+    final row = app.db.getBook(key)!;
+    expect(row.record.description, description);
+    expect(row.coverSha256, isNot(original.coverSha256));
+    expect((await send('PATCH', 'books/$key', {
+      'metaHlc': body['metaHlc'],
+      'description': '旧版',
+    })).statusCode, 409);
+    expect(app.db.getBook(key)!.record.description, description);
+  });
+
   test(
       'stale details fail, rename carries tags and order, trash does not leak into notes',
       () async {
@@ -510,7 +534,8 @@ void main() {
     expect(app.db.getNote('ai')!.record.history.pending, isTrue);
     expect(app.db.listNotes(), hasLength(5));
   });
-  test('oversized plain text is rejected with no partial book', () async {
+  test('invalid streamed TXT above the old 32 MiB cap leaves no partial book',
+      () async {
     final req = http.StreamedRequest('POST', url('books/import'))
       ..headers.addAll({...headers, 'x-filename': 'large.txt'});
     final response = req.send();
@@ -521,7 +546,9 @@ void main() {
     }
     req.sink.add([1]);
     await req.sink.close();
-    expect((await response).statusCode, 413);
+    final result = await http.Response.fromStream(await response);
+    expect(result.statusCode, 400);
+    expect(data(result)['error'], 'invalid_book');
     expect(app.db.listBooks(), isEmpty);
     expect(Directory(app.blobStore.tmpRoot).listSync(), isEmpty);
   });

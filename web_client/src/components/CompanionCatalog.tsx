@@ -15,6 +15,15 @@ interface KnowledgeRecord {
   body?: string;
 }
 
+function legacyNotice({ name = '', body = '' }: KnowledgeRecord) {
+  if (name.trim().length <= 80 && body.trim().length <= 8000) return null;
+  return (
+    <p className="text-xs" role="status">
+      旧版原生客户端无法同步这条长内容，可能仍显示此前的短版。网页端会完整保存。
+    </p>
+  );
+}
+
 export function CompanionCatalog({ knowledgeTab }: { knowledgeTab: KnowledgeTab }) {
   const queryClient = useQueryClient();
   const configQuery = useQuery({
@@ -123,7 +132,6 @@ export function CompanionCatalog({ knowledgeTab }: { knowledgeTab: KnowledgeTab 
           value={kName}
           disabled={saveKnowledgeMut.isPending}
           onChange={(e) => setKName(e.target.value)}
-          maxLength={80}
           placeholder="名称 / 标题"
           className="w-full rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none"
           style={{
@@ -136,7 +144,6 @@ export function CompanionCatalog({ knowledgeTab }: { knowledgeTab: KnowledgeTab 
           disabled={saveKnowledgeMut.isPending}
           onChange={(e) => setKBody(e.target.value)}
           rows={3}
-          maxLength={8000}
           placeholder="详细指令…"
           className="w-full rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none"
           style={{
@@ -147,6 +154,7 @@ export function CompanionCatalog({ knowledgeTab }: { knowledgeTab: KnowledgeTab 
         {knowledgeTab === 'skills' && (
           <SkillTrial key={editingItem?.id ?? 'new'} method={kBody} config={configQuery.data} />
         )}
+        {legacyNotice({ name: kName, body: kBody })}
         {previous && (
           <button
             type="button"
@@ -253,6 +261,7 @@ export function CompanionCatalog({ knowledgeTab }: { knowledgeTab: KnowledgeTab 
                 </button>
               )}
             </div>
+            {legacyNotice(item.data)}
             {item.hasConflict ? (
               <CompanionVersions
                 kind={knowledgeTab}

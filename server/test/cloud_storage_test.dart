@@ -170,10 +170,30 @@ void main() {
             .statusCode,
         409);
   });
+  test('custom limits round-trip exactly and stale or unauthorized clears fail',
+      () async {
+    await translate('a', 'keep');
+    await limit(20000, 50001);
+    await limit(50001, 9007199254740991);
+    await stop();
+    await start();
+    expect((await report())['translations']['limit'], 9007199254740991);
+    await limit(50001, 0, 409);
+    final uri = base.resolve('translate/cache');
+    final clear = jsonEncode({'previous': 9007199254740991, 'limit': 0});
+    expect((await http.patch(uri, body: clear)).statusCode, 401);
+    expect(
+        (await http.patch(uri,
+                headers: {...headers, 'x-anx-generation': 'old'}, body: clear))
+            .statusCode,
+        409);
+    expect((await report())['translations']['count'], 1);
+    await limit(9007199254740991, 20000);
+  });
   test(
       'limits survive restart, protect recently reused entries and reject stale edits',
       () async {
-    for (final invalid in [-1, 50001, 2.1, '0']) {
+    for (final invalid in [-1, 9007199254740992, 2.1, '0']) {
       await limit(20000, invalid, 400);
     }
     await limit(20000, 2);

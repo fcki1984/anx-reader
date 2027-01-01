@@ -15,6 +15,7 @@ export type BackupPlan = {
 };
 export type BackupSchedule = BackupPlan & {
   nextRunMs?: number;
+  dueAtMs?: number;
   last?: { state: 'running' | 'success' | 'failed' | 'interrupted' | 'busy'; atMs: number };
 };
 export type BackupList = { backups: Backup[]; schedule: BackupSchedule };
@@ -29,7 +30,14 @@ export type LogEntry = {
   code?: string;
   message?: string;
 };
-export type LogReport = { enabled: boolean; limit: number; entries: LogEntry[] };
+export type LogReport = {
+  enabled: boolean;
+  limit: number;
+  total?: number;
+  sizeBytes?: number;
+  nextBefore?: string;
+  entries: LogEntry[];
+};
 
 function admin<T>(path: string, init: RequestInit) {
   const device = currentDeviceId();
@@ -45,7 +53,8 @@ export const maintenance = {
     admin<BackupSchedule>('backups/schedule', { method: 'PUT', body: JSON.stringify(plan) }),
   remove: (fileName: string) =>
     admin<{ ok: boolean }>('backups/' + encodeURIComponent(fileName), { method: 'DELETE' }),
-  logs: (signal: AbortSignal) => admin<LogReport>('logs', { signal }),
+  logs: (signal: AbortSignal, before?: string) =>
+    admin<LogReport>('logs' + (before ? '?before=' + encodeURIComponent(before) : ''), { signal }),
   setLogging: (enabled: boolean) =>
     admin<LogReport>('logs', { method: 'PATCH', body: JSON.stringify({ enabled }) }),
   clearLogs: () => admin<LogReport>('logs', { method: 'DELETE', body: JSON.stringify({ confirm: true }) }),

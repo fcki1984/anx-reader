@@ -984,7 +984,29 @@ class SyncRoutes {
     if (!RegExp(r'^[a-zA-Z0-9_-]{1,40}$').hasMatch(kind)) {
       return jsonError(400, 'invalid_kind', 'Invalid reading data kind.');
     }
-    return jsonOk(db.getReadingDataRecords(kind));
+    final bundle = db.getReadingDataRecords(kind);
+    if (_legacyCatalog(req, kind)) {
+      // Preserve whole registers. Filtering individual heads could hide a
+      // conflict or turn an edit into a deletion on a legacy reader.
+      (bundle['records'] as Map).removeWhere((id, raw) {
+        final register = ThoughtVersions.fromJson(raw);
+        return register.heads.values.any((text) => !_legacyHead(kind, id, text));
+      });
+    }
+    return jsonOk(bundle);
+  }
+
+  bool _legacyCatalog(Request req, String kind) =>
+      (kind == 'roles' || kind == 'skills') &&
+      req.url.queryParameters['longCatalog'] != '1';
+
+  bool _legacyHead(String kind, String id, String? raw) {
+    try {
+      ReadingRecord.validate(kind, id, raw);
+      return true;
+    } on FormatException {
+      return false;
+    }
   }
 
   Future<Response> _putReadingData(Request req, String rawKind) async {
@@ -1007,12 +1029,47 @@ class SyncRoutes {
       return jsonError(400, 'invalid_payload', 'Expected records map.');
     }
     final records = rawRecords.map((k, v) => MapEntry(k.toString(), v));
-    final seq = await db.writeTxn(() => db.putReadingDataRecordsInTxn(
-          kind: kind,
-          incomingRecords: records,
-          sourceDevice: principal.deviceId,
-        ));
-    _notify(req, seq, 'reading_data.updated', kind: kind);
+    final seq = await db.writeTxn(() {
+      if (_legacyCatalog(req, kind)) {
+        // A legacy device sends its entire snapshot, including the last
+        // locally known short version of any now-hidden item. Ignore replays,
+        // keep genuine concurrent edits for review, and reject any attempt
+        // to supersede a revision that this client could not have read.
+        final stored = db.getReadingDataRecords(kind)['records'] as Map;
+        try {
+          records.removeWhere((id, raw) {
+            final incoming = ThoughtVersions.fromJson(raw);
+            if (incoming.heads.values
+                .any((text) => !_legacyHead(kind, id, text))) {
+              throw const InvalidReadingRecord();
+            }
+            if (!stored.containsKey(id)) return false;
+            final current = ThoughtVersions.fromJson(stored[id]);
+            final merged = current.merge(incoming);
+            for (final head in current.heads.entries) {
+              if (!_legacyHead(kind, id, head.value) &&
+                  merged.heads[head.key] != head.value) {
+                throw const InvalidReadingRecord();
+              }
+            }
+            return jsonEncode(current.toJson()) == jsonEncode(merged.toJson());
+          });
+        } on FormatException {
+          throw const InvalidReadingRecord();
+        } on TypeError {
+          throw const InvalidReadingRecord();
+        }
+      }
+      if (records.isEmpty) return db.latestSeq;
+      return db.putReadingDataRecordsInTxn(
+        kind: kind,
+        incomingRecords: records,
+        sourceDevice: principal.deviceId,
+      );
+    });
+    if (records.isNotEmpty) {
+      _notify(req, seq, 'reading_data.updated', kind: kind);
+    }
     return jsonOk({'ok': true, 'appliedSeq': seq});
   }
 

@@ -1101,12 +1101,31 @@ void main() {
     expect(jsonEncode(declaration), isNot(contains('Self-check:')));
   });
 
+  test('full custom role and global prompt reach only the requested model turn',
+      () async {
+    final role = '伴读指令' * 2300 + '角色尾';
+    final prompt = '全局指令' * 9000 + '全局尾';
+    await call('PUT', 'reading-data/roles/extra', {
+      'data': {'name': '自定义角色' * 40, 'body': role}
+    });
+    await call('PATCH', 'preferences/ai', {'aiCustomSystemPrompt': prompt});
+    final reply = await send({...await question('custom-role'), 'roleId': 'extra'});
+    expect(reply, contains('event: done'));
+    final system = main.single['messages'].first['content'];
+    expect(system, contains(role));
+    expect(system, contains(prompt));
+    expect(main.single['tools'], isNull);
+    expect(reply, isNot(contains('角色尾')));
+    expect(reply, isNot(contains('全局尾')));
+  });
+
   test(
       'a custom skill requires the exact trusted revision and can be revoked in flight',
       () async {
-    final body = 'PRIVATE_METHOD_${'技能内容' * 1500}';
+    final body = 'PRIVATE_METHOD_${'技能内容' * 3500}指令尾';
+    final label = '解释术语的用法' * 40 + '名称尾';
     final entry = jsonDecode(await call('PUT', 'reading-data/skills/custom', {
-      'data': {'name': '解释术语的用法', 'body': body}
+      'data': {'name': label, 'body': body}
     }));
     final enabled = {'custom': entry['revision']};
     Future<void> change(Map? previous, Map next) => call(
@@ -1140,7 +1159,8 @@ void main() {
     script.add(('load_reading_skill', {'skill': 'custom'}));
     final result = await send(q);
     expect(result, contains('event: done'), reason: result);
-    expect(jsonEncode(main.first), contains('解释术语的用法'));
+    expect(jsonEncode(main.first), contains(label));
+    expect(result, contains(label));
     expect(jsonEncode(main.first), isNot(contains('PRIVATE_METHOD')));
     expect(jsonDecode(main.last['messages'].last['content'])['method'], body);
     expect(result, isNot(contains('PRIVATE_METHOD')));

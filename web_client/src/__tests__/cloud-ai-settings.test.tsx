@@ -456,7 +456,7 @@ it('keeps merge recovery, skill revisions, memory usage and explicit session cho
     revision: 'r' + id,
     data: { text: 'memory ' + id, tags: [] },
   }));
-  const prior = { name: '旧版本', body: 'old body' };
+  const prior = { name: '旧版本'.repeat(40), body: '旧指令'.repeat(4000) + '末字' };
   savePrevious('skills', 's', 'revision', prior);
   savePrevious('roles', 'r', 'revision', prior);
   enableSkill('s', skillRevision);

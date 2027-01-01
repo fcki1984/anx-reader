@@ -39,6 +39,7 @@ String visualizationDocument({
             ? 'rtl'
             : 'ltr',
     'textScale': '1',
+    'web': webChannel != null,
   };
   final error = errorText ??
       (locale.startsWith('zh')
@@ -54,10 +55,9 @@ String visualizationDocument({
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="x-dns-prefetch-control" content="off">
 <meta name="viewport" content="width=device-width, initial-scale=1">''';
-  final bytes =
-      html.length <= visualizationMaxBytes ? utf8.encode(html) : const <int>[];
-  final source =
-      bytes.length <= visualizationMaxBytes ? base64Encode(bytes) : '';
+  final source = webChannel != null || visualizationFits(html)
+      ? base64Encode(utf8.encode(html))
+      : '';
   // JSON strings are not by themselves safe in an HTML script element.
   // Encode the whole inner document again at the outer HTML boundary.
   String literal(Object value) => jsonEncode(value).replaceAll('<', r'\u003c');
@@ -96,7 +96,7 @@ iframe{border:0;width:100%;flex:1;min-height:0}
     if (event.data === 'ready') { ready = true; report('ready'); }
     if (event.data === 'failed') fail();
     const text = event.data?.draft;
-    if (ready && !draft && typeof text === 'string' && text.length <= 16000) {
+    if (ready && !draft && typeof text === 'string' && (channel || text.length <= 16000)) {
       draft = text.trim();
       if (draft && channel) report('draft', window.anxTakeDraft());
     }
@@ -222,7 +222,7 @@ const _renderer = r'''
   function apply([op,id,key,value]) {
     if (op === 'draft') {
       if (started && lastGesture && performance.now() - lastGesture < 1500 &&
-          typeof key === 'string' && key.length <= 16000 && key.trim()) {
+          typeof key === 'string' && (context.web || key.length <= 16000) && key.trim()) {
         lastGesture = 0;
         notify({draft:key});
       }
@@ -239,8 +239,8 @@ const _renderer = r'''
     if (!el) return;
     switch (op) {
       case 'attr': attribute(el, key, value); break;
-      case 'text': if (typeof key === 'string' && key.length <= 262144) el.textContent = key; break;
-      case 'value': if (typeof key === 'string' && key.length <= 16000 && 'value' in el) el.value = key; break;
+      case 'text': if (typeof key === 'string' && (context.web || key.length <= 262144)) el.textContent = key; break;
+      case 'value': if (typeof key === 'string' && (context.web || key.length <= 16000) && 'value' in el) el.value = key; break;
       case 'checked': if (el.localName === 'input') el.checked = key === true; break;
       case 'style': if (typeof key === 'string' && typeof value === 'string') el.style.setProperty(key, cleanCSS(value)); break;
       case 'remove': if (id !== 0) el.remove(); break;
@@ -299,6 +299,9 @@ const _renderer = r'''
       }
       if (data === pending) { pending = 0; return; }
       if (!Array.isArray(data) || data.length > 4 || ++count > 16000) return fail();
+      // A draft is gated by a single trusted gesture, never inserted into
+      // the DOM. Keep the independent mutation and heartbeat guards.
+      if (context.web && data[0] === 'draft') { apply(data); return; }
       for (const item of data) if (typeof item === 'string') textSize += item.length;
       if (textSize > 524288) return fail();
       try { apply(data); } catch (_) { fail(); }
@@ -464,7 +467,7 @@ config => {
   self.openwebui=Object.freeze({
     context:Object.freeze(context),
     sendMessage(text) {
-      if (typeof text==='string' && text.trim() && text.length<=16000) send(['draft',0,text]);
+      if (typeof text==='string' && text.trim() && (context.web || text.length<=16000)) send(['draft',0,text]);
       // Only a draft was requested. The worker never learns the reader's decision.
       return Promise.resolve({sent:false});
     }
@@ -481,7 +484,7 @@ config => {
 }
 ''';
 
-/// The same input policy applies to native and web calls. Old messages may
+/// Native callers keep their original WebView limits. Older messages may
 /// lack a text alternative, so only newly accepted calls require one.
 abstract final class VisualizationInput {
   static const _maxText = 4096;
@@ -522,9 +525,11 @@ abstract final class VisualizationInput {
     'required': ['title', 'text', 'html'],
     'additionalProperties': false,
   };
-  static String? textFromInput(Map<String, dynamic> input) {
+  static String? textFromInput(Map<String, dynamic> input, {bool web = false}) {
     final value = input['text'];
-    if (value is! String || value.length > _maxText || value.trim().isEmpty) {
+    if (value is! String ||
+        (!web && value.length > _maxText) ||
+        value.trim().isEmpty) {
       return null;
     }
     return value.trim();
@@ -532,8 +537,8 @@ abstract final class VisualizationInput {
 
   /// Older chats sometimes contain static labels and no accompanying reply.
   /// Read those on demand, without executing the document or exposing scripts.
-  static String legacyText(String source) {
-    if (!visualizationFits(source)) return '';
+  static String legacyText(String source, {bool web = false}) {
+    if (!web && !visualizationFits(source)) return '';
     final body = html.parse(source).body;
     if (body == null) return '';
     final labels = <String>[];
@@ -553,32 +558,36 @@ abstract final class VisualizationInput {
     return labels.join('\n');
   }
 
-  static void validate(Map<String, dynamic> input) {
+  static void validate(Map<String, dynamic> input, {bool web = false}) {
     final title = input['title'];
     final html = input['html'];
     final sources = input['sources'];
     // Older saved calls did not carry a text alternative.
     if (input.keys.any((key) =>
             !const {'title', 'text', 'html', 'sources'}.contains(key)) ||
-        (input.containsKey('text') && textFromInput(input) == null) ||
+        (input.containsKey('text') && textFromInput(input, web: web) == null) ||
         title is! String ||
         title.trim().isEmpty ||
-        title.length > 160 ||
+        (!web && title.length > 160) ||
         html is! String ||
-        !visualizationFits(html) ||
+        (!web && !visualizationFits(html)) ||
         html.trim().isEmpty ||
         (sources != null &&
             (sources is! List ||
-                sources.length > 64 ||
+                (!web && sources.length > 64) ||
                 sources.any((n) => n is! int || n < 1)))) {
+      if (web) {
+        throw const FormatException(
+            'Use a title, plain text answer, local HTML and optional positive source numbers.');
+      }
       throw const FormatException(
           'Use a short title, text answer, local HTML up to 256 KiB and optional positive source numbers. '
           'If the view is too large, answer in plain text.');
     }
   }
 
-  static void validateMarkup(Map<String, dynamic> input) {
-    validate(input);
+  static void validateMarkup(Map<String, dynamic> input, {bool web = false}) {
+    validate(input, web: web);
     // The isolated viewer drops these dependencies. Tell the model while
     // it can still correct its work, before accepting a dead control.
     final document = html.parse(input['html'] as String);
