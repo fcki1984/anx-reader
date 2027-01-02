@@ -16,7 +16,8 @@ export async function checkParallelPdf({ page, ready, click, shot, notes, writes
   const painted = async (pane, n) => {
     await pageOf(pane, n).locator('canvas').waitFor();
     if (pane === ref) await page.waitForFunction(() =>
-      !document.querySelector('[data-pdf-reference] form[data-reader-toolbar] button:last-child')?.disabled);
+      [...document.querySelectorAll('[data-pdf-reference] form[data-reader-toolbar] button')]
+        .some(button => button.textContent === '从这里继续读' && !button.disabled));
     await delay(200);
   };
   const scroll = async pane => {
@@ -57,8 +58,6 @@ export async function checkParallelPdf({ page, ready, click, shot, notes, writes
   };
   const compare = async () => {
     await revealReaderToolbar(page);
-    const button = main.getByTitle('并排阅读', { exact: true });
-    if (!await button.isVisible()) await click('更多阅读操作');
     await click('并排阅读');
   };
 
@@ -79,6 +78,15 @@ export async function checkParallelPdf({ page, ready, click, shot, notes, writes
   assert.equal(await cfi(0), start);
   const popup = await select(ref, 2);
   await shot('mixed-selection');
+  assert.equal(await popup.getByTitle('问 AI').count(), 0);
+  await popup.getByTitle('整段').click();
+  assert.equal(await page.evaluate(() => getSelection().toString()), '海上明月海上明月');
+  await popup.getByTitle('撤销').click();
+  assert.equal(await page.evaluate(() => getSelection().toString()), '海上明月');
+  await popup.getByTitle('更多', { exact: true }).click();
+  assert.equal(await popup.getByTitle('从选中处朗读').count(), 0);
+  assert.equal(await popup.getByTitle('摘录卡').count(), 1);
+  await popup.getByTitle('更多', { exact: true }).click();
   await scroll(page.locator('[data-epub-main]'));
   assert(await page.locator('[data-epub-main] iframe').evaluate(f => f === document.activeElement));
   assert.notEqual(await cfi(0), start);
@@ -87,6 +95,16 @@ export async function checkParallelPdf({ page, ready, click, shot, notes, writes
   await page.waitForFunction(() => !document.querySelector('[data-pdf-selection]'));
   assert.equal(notes.at(-1)?.bookKey, 'pdf');
   assert.equal(notes.at(-1)?.content, '海上明月');
+  await revealReaderToolbar(page, 1);
+  const footer = ref.locator('.anx-pdf-reference-footer');
+  assert(await footer.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  assert.deepEqual(await footer.locator('.anx-pdf-zoom button').evaluateAll(els => els.map(el => el.title)),
+    ['参考页缩小', '参考页恢复原始比例', '参考页放大', '参考页适宽', '参考页适页']);
+  await ref.getByTitle('参考页恢复原始比例').click();
+  await ref.getByTitle('参考页放大').click();
+  assert.equal(await ref.getByTitle('参考页恢复原始比例').textContent(), '110%');
+  await ref.getByTitle('参考页缩小').click();
+  await ref.getByTitle('参考页适页').click();
   await jump(6);
   assert.equal(await ref.locator('.anx-pdf-mark').count(), 0, 'page two notes must stay on page two');
   await delay(1700);
@@ -125,20 +143,48 @@ export async function checkParallelPdf({ page, ready, click, shot, notes, writes
   assert(await main.locator('[data-pdf-viewport]').evaluate(el => el === document.activeElement));
   assert(writes.every(write => write.book === 'main'));
   await shot('same-pdf');
+  const promoted = page.waitForResponse(response => response.url().endsWith('/api/books/pdf/progress') &&
+    response.ok() && response.request().postDataJSON()?.lastReadPosition === 'epubcfi(/6/16)');
   await ref.getByText('从这里继续读').click();
   await painted(main, 8);
-  await delay(800);
+  await promoted;
   assert.equal(books[2].lastReadPosition, 'epubcfi(/6/16)');
   assert.equal(await ref.count(), 0);
   await compare();
   await painted(ref, 8);
   await click('更换参考书');
+  await page.route('**/api/pdf/secondPdf/corrections?*', route => route.fulfill({ json: {
+    id: 'secondPdf', items: [{ id: 'secondPdf/4', revision: '1', data: {
+      lines: [{ text: '海风吹过山林', box: [.15, .12, .75, .21] }],
+    } }],
+  } }));
   await choose(/第二图册/);
   await painted(ref, 4);
+  const line = ref.getByLabel('识别行 · 海风吹过山林');
+  await line.waitFor();
+  const lineBox = await line.boundingBox();
+  const y = lineBox.y + lineBox.height / 2;
+  await page.mouse.move(lineBox.x + 2, y);
+  await page.mouse.down();
+  await page.mouse.move(lineBox.x + lineBox.width * .42, y, { steps: 10 });
+  await page.mouse.up();
+  const scan = ref.locator('[data-pdf-selection]');
+  await scan.getByText('识别区域 · 拖动选区边缘调整范围').waitFor();
+  assert.equal(await scan.getByTitle('问 AI').count(), 0);
+  assert.equal(await scan.getByTitle('整句').count(), 0);
+  await shot('reference-ocr');
+  await scan.getByTitle('更多', { exact: true }).click();
+  assert.equal(await scan.getByTitle('从选中处朗读').count(), 0);
+  await scan.getByTitle('标记样式').click();
+  await scan.getByTitle('切换参考标注方式').waitFor();
+  await scan.getByTitle('关闭选文菜单').click();
+  assert(await pageOf(main, 8).isVisible());
+  console.log(width, 'PASS reference OCR selection, dedicated mark palette and independent page');
   await jump(5);
   await select(ref, 5);
   const before = writes.length;
-  await select(main, 8);
+  const currentMenu = await select(main, 8);
+  assert(await currentMenu.evaluate(el => el.scrollHeight <= el.clientHeight + 1), 'the scope buttons fit in the primary pane');
   assert.equal(await ref.locator('[data-pdf-selection]').count(), 0);
   await scroll(ref.locator('[data-pdf-viewport]'));
   await painted(ref, 6);

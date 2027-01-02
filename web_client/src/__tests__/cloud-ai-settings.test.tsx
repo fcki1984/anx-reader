@@ -33,9 +33,10 @@ import {
   usedEdition,
 } from '../api/personalMemory';
 import { sceneEnabled, sceneLabels, setSceneEnabled } from '../api/scenePermissions';
-import { aiTabChoice, forgetSessionSettings, rememberAiTab } from '../api/sessionChoice';
+import { forgetSessionSettings } from '../api/sessionChoice';
 import { enableSkill, enabledSkills, previousDraft, savePrevious } from '../api/skillSelection';
 import type { AiScene, AiSession, CloudServicesConfig } from '../api/types';
+import { defaultFormat } from '../components/chatFormat';
 import { useChatDisplay } from '../components/ChatDisplay';
 import { MessageInputSetting } from '../components/MessageInput';
 import { ThoughtDefaults, ThoughtTools, ToolDefaults, useToolPermissions, type ToolPermissions } from '../components/ToolPermissions';
@@ -163,6 +164,7 @@ it('reloads all default grants and scene switches, layout and keyboard from the 
   }
   const scenes = Object.keys(sceneLabels) as AiScene[];
   const layout = {
+    ...defaultFormat, markdownUser: false, markdownPreview: false, foldCode: true, expandDetails: true,
     font: 20,
     mode: 'split',
     edge: 'bottom',
@@ -433,20 +435,18 @@ it('merges edits to different fields and restores title, suggestions, extraction
 });
 
 it.each([
-  ['global', { id: 'chosen', bookKey: '' }, 'previous', 'chosen'],
-  ['new global chat', { id: '', bookKey: '' }, 'previous', ''],
-  ['book', { id: 'book-chat', bookKey: 'book' }, 'previous', 'previous'],
-  ['book without global history', { id: 'book-chat', bookKey: 'book' }, undefined, ''],
-  ['no active tab', undefined, 'previous', 'previous'],
-] as const)('reads 2.1.12 cloud choices with %s without rewriting any saved keys', async (_, tab, global, expected) => {
+  ['global', { id: 'chosen', bookKey: '' }, 'previous'],
+  ['new global chat', { id: '', bookKey: '' }, 'previous'],
+  ['book', { id: 'book-chat', bookKey: 'book' }, 'previous'],
+  ['book without global history', { id: 'book-chat', bookKey: 'book' }, undefined],
+  ['no active tab', undefined, 'previous'],
+] as const)('leaves old %s choices untouched on login', async (_, tab, global) => {
   cloud['chat.last."book"'] = 'book-chat';
   if (tab) cloud['chat.active-tab'] = JSON.stringify(tab);
   if (global !== undefined) cloud['chat.last.""'] = global;
   const before = { ...cloud };
   await open('B');
-  expect(aiTabChoice()).toEqual({ id: expected, bookKey: '' });
   await open('C');
-  expect(aiTabChoice()).toEqual({ id: expected, bookKey: '' });
   expect(cloud).toEqual(before);
 });
 
@@ -463,10 +463,9 @@ it('keeps merge recovery, skill revisions, memory usage and explicit session cho
   saveLocalMemory('1', { paused: true, source: 'source' });
   reportMemory('s', { ids: ['2'], usage: { inputTokens: 10, outputTokens: 4, cacheReadTokens: 1 } });
   const merge = mergeReceipt(items, { source: '手动合并' });
-  rememberAiTab('global');
+  cloudState.setItem(libraryStorageKey('chat.last.""'), 'global');
   cloudState.setItem(libraryStorageKey('chat.last."book"'), 's');
   await open('B');
-  expect(aiTabChoice()).toEqual({ id: 'global', bookKey: '' });
   expect(cloud['chat.last.""']).toBe('global');
   expect(cloud['chat.last."book"']).toBe('s');
   expect(previousDraft('roles', 'r', 'revision')).toEqual(prior);
@@ -480,11 +479,10 @@ it('keeps merge recovery, skill revisions, memory usage and explicit session cho
   expect(Object.keys(cloud).filter((key) => key.startsWith('pending-personal-merge.'))).toHaveLength(1);
   expect(requests).toHaveLength(0);
   finishMerge('combined', merge, { '1': 'next1', '2': 'next2' });
-  rememberAiTab('');
+  cloudState.setItem(libraryStorageKey('chat.last.""'), '');
   enableSkill('s');
   savePrevious('roles', 'r');
   await open('C');
-  expect(aiTabChoice()).toEqual({ id: '', bookKey: '' });
   expect(cloud['chat.last.""']).toBe('');
   expect(cloud['chat.last."book"']).toBe('s');
   expect(pendingMerges()).toEqual([]);
@@ -569,7 +567,7 @@ it('drops deleted session settings, material receipts and pending scroll without
   await open('C');
   for (const name of keys('s')) expect(cloud).not.toHaveProperty([name]);
   for (const name of keys('s.2')) expect(cloud[name]).toBe('{}');
-  expect(aiTabChoice()).toEqual({ id: 'global', bookKey: '' });
+  expect(cloud['chat.last.""']).toBe('global');
   expect(cloud['chat.active-tab']).toBeUndefined();
   expect(cloud['chat.last."book-s"']).toBe('');
   expect(cloud['chat.last."book-s.2"']).toBe('s.2');

@@ -52,6 +52,7 @@ export function useShelfImport(
   books: CloudBook[],
   disabled: boolean,
   folderCreatedAt?: string | null,
+  cabinetPath?: string,
 ) {
   const client = useQueryClient();
   const fileInput = useRef<HTMLInputElement>(null);
@@ -87,7 +88,7 @@ export function useShelfImport(
 
   function upload(
     input: FileList,
-    target?: { groupKey: string; name: string; createTimeIso?: string | null },
+    target?: { groupKey: string; name: string; createTimeIso?: string | null; cabinetPath?: string },
   ) {
     if (disabled) return;
     const groupKey = target?.groupKey ?? destination;
@@ -96,6 +97,7 @@ export function useShelfImport(
       {
         view,
         destination: groupKey,
+        cabinetPath: target ? target.cabinetPath : cabinetPath,
         groupCreatedAt:
           groupKey === root ? undefined : ((target ? target.createTimeIso : folderCreatedAt) ?? ''),
         folder: target?.name ?? folder,

@@ -1,7 +1,6 @@
 import { notify } from '../components/Notifications';
 import { PreferenceConflicts } from '../components/PreferenceConflicts';
-import type { ThreadRow } from '../api/threads';
-import { ReplyTarget } from '../reader/ReplyTarget';
+import { ThoughtPreview } from '../components/ThoughtPreview';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useSearchParams } from 'react-router-dom';
@@ -102,10 +101,10 @@ export function NotesPage() {
   const focusThought = params.get('thought');
   useEffect(() => {
     if (!focusThought || followed.current === key || !notesQuery.isSuccess || notesQuery.isFetching || !booksQuery.data) return;
-    const floor = notes.find(n => n.bookKey === params.get('book') && n.thoughtId === focusThought && !n.isDeleted);
-    if (!floor) return;
+    const message = notes.find(n => n.bookKey === params.get('book') && n.thoughtId === focusThought && !n.isDeleted);
+    if (!message) return;
     followed.current = key;
-    setThread(openNote(floor));
+    setThread(openNote(message));
   }, [key, focusThought, notes, notesQuery.isSuccess, notesQuery.isFetching, booksQuery.data]);
   const [source, setSource] = useState<{ book: CloudBook; passage: NoteReference }>();
   const sourceBack = useRef<() => void>(null);
@@ -171,10 +170,7 @@ export function NotesPage() {
     () => (bookKey ? matched.filter((n) => n.bookKey === bookKey) : matched),
     [matched, bookKey],
   );
-  const { rows, positions } = useMemo(() => {
-    const positions = new Map<string, ThreadRow>();
-    return { rows: discussionRows(filtered, positions), positions };
-  }, [filtered]);
+  const rows = useMemo(() => discussionRows(filtered, notes, query), [filtered, notes, query]);
   const selection = filtered.filter((n) => checked.has(n.noteKey));
   const exportingNotes = exporting?.filter((n) => !excluded.has(n.noteKey)) ?? [];
   function toggle(keys: Set<string>, key: string) {
@@ -189,17 +185,6 @@ export function NotesPage() {
   function beginDeletion() {
     if (selection.some((n) => n.pendingId || n.hasConflict)) {
       notify('请先完成或撤销正在修改的笔记，并核对冲突。');
-      return;
-    }
-    const ids = new Set(
-      selection.filter((n) => n.thoughtId).map((n) => JSON.stringify([n.bookKey, n.cfi, n.thoughtId])),
-    );
-    if (
-      notes.some(
-        (n) => n.replyTo && ids.has(JSON.stringify([n.bookKey, n.cfi, n.replyTo])) && !checked.has(n.noteKey),
-      )
-    ) {
-      notify('选中楼层还有未选的回复。请展开筛选，核对并选中全部关联回复后再删除。');
       return;
     }
     setDeleting(selection);
@@ -217,7 +202,7 @@ export function NotesPage() {
     const position = pendingReturn.current;
     const container = list.current;
     if (!position || !container || !notesQuery.data || !booksQuery.data || !prefs.ready) return;
-    const index = rows.findIndex(({ note }) => note.noteKey === position.noteKey);
+    const index = rows.findIndex(({ messages }) => messages.some(n => n.noteKey === position.noteKey));
     if (index >= limit) {
       setLimit(Math.ceil((index + 1) / 40) * 40);
       return;
@@ -546,7 +531,7 @@ export function NotesPage() {
               返回全部书籍
             </button>
           )}
-          {rows.slice(0, limit).map(({ note: n, replies }, i) => {
+          {rows.slice(0, limit).map(({ note: n, messages, total, hits }, i) => {
             const book = books.get(n.bookKey);
             const day = new Date(n.updateTimeIso).toLocaleDateString();
             const isEditing = edit?.noteKey === n.noteKey;
@@ -565,18 +550,18 @@ export function NotesPage() {
                   }
                 >
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-1">
-                    {selecting && replies.length > 0 && (
+                    {selecting && messages.length > 1 && (
                       <button
                         className={pill}
                         onClick={() => {
-                          const keys = [n, ...replies].map((post) => post.noteKey);
+                          const keys = messages.map((post) => post.noteKey);
                           const all = keys.every((key) => checked.has(key));
                           const next = new Set(checked);
                           for (const key of keys) all ? next.delete(key) : next.add(key);
                           setChecked(next);
                         }}
                       >
-                        选择或取消这组 {replies.length + 1} 条
+                        选择或取消这组 {messages.length} 条
                       </button>
                     )}
                     <button
@@ -593,7 +578,7 @@ export function NotesPage() {
                       {!n.pendingId && !n.hasConflict && n.type !== 'bookmark' && (
                         <button
                           className="p-2.5"
-                          title="编辑想法与颜色"
+                          title={n.isThought ? '编辑预览消息与颜色' : '编辑想法与颜色'}
                           onClick={() => setEdit(isEditing ? undefined : openNote(n))}
                         >
                           <Edit3 size={15} />
@@ -604,7 +589,7 @@ export function NotesPage() {
                           <Share2 size={15} />
                         </button>
                       )}
-                      {!n.hasConflict && (!n.pendingId || n.type === 'bookmark') && (
+                      {!n.isThought && !n.hasConflict && (!n.pendingId || n.type === 'bookmark') && (
                         <button
                           className="p-2.5"
                           title="删除笔记"
@@ -622,7 +607,7 @@ export function NotesPage() {
                     style={{
                       borderColor: n.type === 'bookmark' ? 'var(--anx-primary)' : '#' + normalize(n.color),
                     }}
-                    onClick={() => showPreview(n)}
+                    onClick={() => n.isThought ? setThread(openNote(n)) : showPreview(n)}
                   >
                     <PdfRegionThumbnail bookKey={n.bookKey} cfi={n.cfi} />
                     <span className={compact ? 'line-clamp-2' : 'whitespace-pre-wrap'}>
@@ -686,6 +671,7 @@ export function NotesPage() {
                         </button>
                         <button
                           className={primary}
+                          disabled={edit.isThought && !draft.trim()}
                           onClick={() =>
                             void update(
                               edit.noteKey,
@@ -709,12 +695,16 @@ export function NotesPage() {
                       </div>
                     </div>
                   )}
-                  {[n, ...replies].map((post) => (
+                  {n.isThought && !selecting && !isEditing && (
+                    <ThoughtPreview note={n} total={total} hits={hits} query={query}
+                      open={message => setThread(openNote(message))} />
+                  )}
+                  {(selecting || !n.isThought ? messages : [n]).map((post) => (
                     <div
                       key={post.noteKey}
                       tabIndex={post.isThought ? -1 : undefined}
                       data-thread-note={post.isThought ? post.noteKey : undefined}
-                      className={post !== n ? 'mt-2 ml-3 rounded-xl bg-[var(--anx-surface)] p-3' : 'mt-2'}
+                      className="mt-2 empty:hidden"
                     >
                       {selecting && (
                         <label className={pill + ' mr-2'}>
@@ -724,23 +714,15 @@ export function NotesPage() {
                             checked={checked.has(post.noteKey)}
                             onChange={() => setChecked(toggle(checked, post.noteKey))}
                           />
-                          {post.replyTo ? '选择回复' : post.isThought ? '选择楼层' : '选择笔记'}
+                          {post.isThought ? '选择消息' : '选择笔记'}
                         </label>
                       )}
                       {(!isEditing || post !== n) && parseReference(post.referenceJson) && (
                         <ThoughtReference passage={parseReference(post.referenceJson)!} onOpen={openSource} />
                       )}
                       {post.pendingId && <small className="mr-2">撤销期内</small>}
-                      {post.isThought && (
-                        <small className="opacity-70">
-                          {post.isAiThought ? 'AI' : '我'}
-                          {post.replyTo ? ' · 回复 ' + (positions.get(post.noteKey)?.number ?? '') : ''}
-                        </small>
-                      )}
-                      {positions.get(post.noteKey)?.target && (
-                        <ReplyTarget list={list} target={positions.get(post.noteKey)!.target!} />
-                      )}
-                      {post.readerNote && (!isEditing || post !== n) && (
+                      {post.isThought && selecting && <small>{post.isAiThought ? 'AI' : '我'}</small>}
+                      {(selecting || !post.isThought) && post.readerNote && (!isEditing || post !== n) && (
                         <ReadingMarkdown text={post.readerNote} />
                       )}
                       {post.hasConflict && (
@@ -759,11 +741,6 @@ export function NotesPage() {
                         移除{n.type === 'highlight' ? '高亮' : '划线'}，保留手记为想法
                       </button>
                     )}
-                  {n.isThought && (
-                    <button className={pill + ' mt-2'} onClick={() => setThread(openNote(n))}>
-                      {replies.length ? replies.length + ' 条楼中楼回复 · ' : ''}展开讨论
-                    </button>
-                  )}
                 </article>
               </div>
             );
@@ -791,7 +768,9 @@ export function NotesPage() {
           <div className="anx-panel h-[90dvh] w-[min(96vw,38rem)] overflow-hidden">
             <ThoughtThreadPanel
               bookKey={thread.bookKey}
-              focusThought={focusThought ?? undefined}
+              key={JSON.stringify([thread.bookKey, thread.cfi])}
+              bookTitle={thread.edition?.title}
+              focusNoteKey={thread.noteKey}
               version={draftVersion(thread.edition)}
               fileSha256={thread.edition?.fileSha256 || undefined}
               anchorCfi={thread.cfi}
@@ -916,7 +895,7 @@ export function NotesPage() {
           )}
           {exporting.some((n) => n.isThought) && (
             <details className="mb-3">
-              <summary className="cursor-pointer">逐楼选择讨论（已排除 {excluded.size} 条）</summary>
+              <summary className="cursor-pointer">逐条选择消息（已排除 {excluded.size} 条）</summary>
               <div className="max-h-[35dvh] overflow-auto">
                 {exporting
                   .filter((n) => n.isThought)
@@ -929,7 +908,7 @@ export function NotesPage() {
                         onChange={() => setExcluded(toggle(excluded, n.noteKey))}
                       />
                       {n.isAiThought ? 'AI' : '我'}
-                      {n.replyTo ? ' · 回复' : ''} · {n.readerNote || n.content}
+                       · {n.readerNote || n.content}
                     </label>
                   ))}
               </div>

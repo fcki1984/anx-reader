@@ -58,7 +58,7 @@ export const otherTools: Grant[] = [
     'search_notes',
     '搜索笔记',
     undefined,
-    '可查范围内的标注、书签、想法和楼内回复（含 AI），命中内容会发送给对话模型。不包括独立 AI 会话和个人记忆。',
+    '可查范围内的标注、书签和想法（含 AI 消息），命中内容会发送给对话模型。不包括独立 AI 会话和个人记忆。',
   ],
   ['load_reading_skill', '阅读技能', undefined, '按任务加载方法，不会增加其他权限。'],
   ['search_web', '联网搜索', undefined, '在对话中点地球可单独开关。搜索词会发送给已配置的联网搜索服务。'],

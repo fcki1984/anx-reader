@@ -204,7 +204,7 @@ try {
   assert(epub.ok);
   const epubKey = (await epub.json()).bookKey;
   const open = async (id) => page.goto(url + 'read/' + encodeURIComponent(id));
-  await tab('AI 对话');
+  await tab('AI 会话');
   await page.getByTestId('ai-chat-input').waitFor();
   assert.equal(await button('截取当前页').count(), 0);
   await open(epubKey);
@@ -223,8 +223,8 @@ try {
     assert(Math.min(...sizes) > 200 && Math.max(...sizes) <= 1600);
     return image.getAttribute('src');
   };
-  const ai = async (pdf = false) => {
-    await page.getByTitle(pdf ? 'AI 对话' : '书内 AI 对话', { exact: true }).click();
+  const ai = async () => {
+    await page.getByTitle('书内 AI 对话', { exact: true }).click();
     await wait(() => inside.isEnabled());
     await delay(1900);
   };
@@ -437,7 +437,7 @@ try {
   await open(key);
   const jump = page.getByLabel('跳转页码');
   await page.locator('[data-pdf-page] canvas').first().waitFor();
-  await ai(true);
+  await ai();
   const page1 = await capture();
   await dialog.getByText(/PDF 第 1 页整页原图/).waitFor();
   await button('用作附图').click();
@@ -473,6 +473,56 @@ try {
   await button('放弃').click();
   const { checkBookSessions } = await import('./cloud_browser_book_sessions.mjs');
   await checkBookSessions({ page, api, read, headers, key, epubKey, wait, snap, open, ai, hits });
+  // A direct link deliberately opens a real conversation. Every new visit via
+  // the primary navigation starts free of that link, including a second click.
+  const historyId = 'local-epub-extra';
+  const historyRow = page.locator('[data-chat-session="' + historyId + '"]');
+  const currentChat = page.locator('.anx-conversation-heading .anx-chat-title');
+  const visibleHistory = async () => (await read('ai/sessions')).sessions;
+  const beforeHistory = await visibleHistory();
+  const priorMessages = beforeHistory.find((s) => s.id === historyId).messages;
+  const callCount = hits.length;
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await page.goto(url + 'ai?session=' + historyId);
+  for (const [tabName, route] of [['统计', 'statistics'], ['书架', ''], ['AI 会话', 'ai']]) {
+    await currentChat.filter({ hasText: '另一场讨论' }).waitFor();
+    await page.locator('[data-chat-row]').first().waitFor();
+    await tab(tabName);
+    await page.waitForURL(url + route);
+    if (tabName !== 'AI 会话') await tab('AI 会话');
+    await page.waitForURL(url + 'ai');
+    await currentChat.filter({ hasText: '新会话' }).waitFor();
+    assert.equal(await page.locator('[data-chat-row]').count(), 0);
+    assert.equal(await page.getByTestId('ai-book-select').inputValue(), '');
+    assert.equal(await page.getByTestId('ai-scope-select').inputValue(), 'general');
+    assert.equal((await visibleHistory()).length, beforeHistory.length);
+    if (tabName !== 'AI 会话') await historyRow.locator('.anx-history-title').click();
+  }
+  console.log('PASS primary navigation from statistics, shelf and AI itself always opens a new global conversation without writing empty history');
+  const menu = page.getByRole('dialog', { name: '更多操作' });
+  await historyRow.locator('.anx-history-more').click();
+  await menu.waitFor();
+  await snap('history-more-wide');
+  await menu.getByRole('button', { name: '归档', exact: true }).click();
+  const undoArchive = page.getByRole('status').filter({ hasText: '会话已归档' }).getByRole('button', { name: '撤销' });
+  await undoArchive.waitFor();
+  assert(!(await visibleHistory()).some((s) => s.id === historyId));
+  await undoArchive.click();
+  await historyRow.waitFor();
+  await wait(async () => (await visibleHistory()).some((s) => s.id === historyId));
+  assert.deepEqual((await visibleHistory()).find((s) => s.id === historyId).messages, priorMessages);
+  assert.equal(page.url(), url + 'ai');
+  assert.equal(await page.locator('[data-chat-row]').count(), 0);
+  assert.equal(hits.length, callCount);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await button('会话列表').click();
+  await historyRow.locator('.anx-history-more').click();
+  await menu.waitFor();
+  await snap('history-more-narrow');
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 390, height: 800 });
+  console.log('PASS desktop and narrow history menus, archive and undo preserve transcript and leave the current conversation alone');
   const { checkModelHistory } = await import('./cloud_browser_model_history.mjs');
   await checkModelHistory({ page, browser, password, url, api, read, headers, epubKey, wait, snap, open, ai, hits });
   assert.deepEqual(errors, []);

@@ -206,7 +206,7 @@ try {
     },
     headers,
   );
-  await tab('AI 对话');
+  await tab('AI 会话');
   const input = page.getByTestId('ai-chat-input');
   await input.fill('旧会话问题');
   await page.getByTestId('ai-chat-send-btn').click();
@@ -240,7 +240,7 @@ try {
     const { stagePassage, stagedPassages } = await import('/src/reader/noteReference.ts');
     stagePassage({ ...stagedPassages()[0], bookKey: 'other', bookTitle: '另一本书', content: '不同的选文' });
   });
-  await page.getByTitle('AI 对话', { exact: true }).click();
+  await page.getByTitle('书内 AI 对话', { exact: true }).click();
   if (!await button('添加引用').isVisible()) await page.locator('.anx-chat-add > summary').click();
   await button('添加引用').click();
   const picker = page.getByRole('dialog', { name: '添加引用' });

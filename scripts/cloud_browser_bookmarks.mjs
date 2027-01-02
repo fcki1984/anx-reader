@@ -259,7 +259,7 @@ try {
   await title('更多阅读操作').click();
   await page.getByRole('button', { name: '移除书签', exact: true }).waitFor();
   await page.keyboard.press('Escape');
-  await pdfTool(page, '笔记与批注');
+  await pdfTool(page, '笔记与想法');
   await page
     .getByText(/书签.*33\.33%/)
     .first()
@@ -281,7 +281,7 @@ try {
   await title('更多阅读操作').click();
   await page.getByRole('button', { name: '添加书签', exact: true }).click();
   await saved(pdf, (n) => n.cfi === 'epubcfi(/6/4)' && +n.color === 2 / 3);
-  await pdfTool(page, '笔记与批注');
+  await pdfTool(page, '笔记与想法');
   await page
     .getByText(/书签.*66\.67%/)
     .first()

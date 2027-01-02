@@ -53,6 +53,10 @@ class SharedPreferences {
     'shelf': {
       'webShelfHome',
       'webShelfGridDescription',
+      'webShelfCabinetMode',
+      'webShelfBookCabinet',
+      'webShelfComicCabinet',
+      'webShelfRecentCount',
       'bookCoverWidth',
       'bottomNavigatorShowStatistics',
       'bottomNavigatorShowAI',
@@ -277,6 +281,15 @@ class SharedPreferences {
         return value is int && value >= 0 && value <= 5;
       case 'excerptShareBgimgIndex':
         return value is int && value >= 0 && value <= 7;
+      case 'webShelfRecentCount':
+        return value == null ||
+            value is int && value >= 0 && value <= 9007199254740991;
+      case 'webShelfBookCabinet':
+      case 'webShelfComicCabinet':
+        return value == null ||
+            value == 'unfiled' ||
+            value is String &&
+                RegExp(r'^[a-f0-9-]{36}(/[a-f0-9-]{36})?$').hasMatch(value);
       case 'bookCoverWidth':
         return value is int && value >= 80 && value <= 260 && value % 10 == 0;
       case 'comicDefaultWidth':

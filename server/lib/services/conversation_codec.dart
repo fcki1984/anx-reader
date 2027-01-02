@@ -635,6 +635,39 @@ abstract final class ConversationCodec {
     return copy;
   }
 
+  /// Keep the displayed name, order, branches and attachments. A restored
+  /// conversation is a fresh identity, so use the same validated transcript
+  /// as a clone and do not revive any outstanding tool approvals or drafts.
+  static Document restored(Document data, int revision, String id, int now) {
+    final session = web(data, revision);
+    if (session['readOnly'] == true) throw const ConversationConflict();
+    final messages = _messages(session);
+    final copy = messages.isEmpty
+        ? <String, dynamic>{'id': id, 'messages': [], 'updatedAt': now}
+        : clone(data, revision, id, session['activeTip'] ?? messages.length - 1,
+            now);
+    copy.remove('customTitle');
+    copy.remove('fieldUpdates');
+    for (final key in const [
+      'createdAt',
+      'bookKey',
+      'bookTitle',
+      'customTitle',
+      'generatedTitle',
+      'title',
+      'pinned',
+      'archived',
+      'generatedTags',
+      'customTags',
+      'roleId',
+      'scope',
+      'fieldUpdates'
+    ]) {
+      if (data.containsKey(key)) copy[key] = data[key];
+    }
+    return copy;
+  }
+
   /// Clone durable transcript data only. Browser coordinates are derived from
   /// the new session and revision, never copied from the old presentation.
   static Document clone(

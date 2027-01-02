@@ -71,7 +71,12 @@ export function readingOutbox(
 ) {
   const versions = new Map<string, ProgressReceipt>();
   const choices = new Map<string, Pending>();
-  const undo = new Map<string, { item: Pending; cancel: () => void }>();
+  const undo = new Map<string, {
+    item: Pending;
+    cancel: () => void;
+    commit: () => void;
+    done: Promise<string>;
+  }>();
   const requests = new Set<AbortController>();
   const moves = new Map<
     string,
@@ -415,29 +420,50 @@ export function readingOutbox(
     return flight.done;
   }
 
-  function waitForUndo(item: Pending, start: number) {
+  function reversibleChange(item: Pending, start: number, onNote?: (note: CloudNote) => void) {
     if (Array.from(undo.values()).some((entry) => entry.item.key === item.key))
       throw Error('这条想法仍可撤销，请先完成或撤销上次修改。');
-    const count = Object.keys(item.body!.branch as object).length;
-    if (count && !window.confirm('这条想法下的 ' + count + ' 条回复也会移除，10 秒内可撤销。继续吗？'))
-      throw Error('已取消');
     check(start);
     item.notBefore = Date.now() + 10000;
-    return new Promise<void>((resolve, reject) => {
-      const timer = window.setTimeout(() => {
-        if (!undo.delete(item.id)) return;
+    let commit!: () => void, cancel!: () => void;
+    const ready = new Promise<void>((resolve, reject) => {
+      let waiting = true;
+      commit = () => {
+        if (!waiting) return;
+        waiting = false;
+        clearTimeout(timer);
+        // Keep the preview in place until the receipt updates the cache.
+        item.notBefore = Date.now();
         changed();
         resolve();
-      }, 10000);
-      undo.set(item.id, {
-        item,
-        cancel: () => {
-          clearTimeout(timer);
-          reject(Error('已取消'));
-        },
-      });
-      changed();
+      };
+      cancel = () => {
+        clearTimeout(timer);
+        reject(Error('已取消'));
+      };
+      const timer = window.setTimeout(commit, 10000);
     });
+    const done = ready.then(() => {
+      check(start);
+      return writeNote(item, start, onNote);
+    }).finally(() => {
+      if (undo.delete(item.id)) changed();
+    });
+    undo.set(item.id, { item, cancel, commit, done });
+    changed();
+    return done;
+  }
+
+  // An invitation must use the same messages the reader sees. Commit only
+  // changes at this passage, including any already waiting for their receipt.
+  async function flushThoughts(bookKey: string, cfi: string) {
+    for (;;) {
+      const changes = [...undo.values()].filter(({ item }) =>
+        item.original?.bookKey === bookKey && item.original.cfi === cfi);
+      if (!changes.length) return;
+      for (const change of changes) change.commit();
+      await Promise.all(changes.map(change => change.done));
+    }
   }
 
   async function sendTime(item: Pending, start: number) {
@@ -529,7 +555,14 @@ export function readingOutbox(
     if (item.kind === 'notes' && item.body?.type === 'thought') {
       item.body = { ...item.body, clientThoughtId: operationId() };
     }
-    if (item.body?.branch) await waitForUndo(item, start);
+    if (item.original?.isThought && (item.kind === 'delete' ||
+        (item.kind === 'edit' && item.body?.readerNote != null))) {
+      return reversibleChange(item, start, onNote);
+    }
+    return writeNote(item, start, onNote);
+  }
+  async function writeNote(item: Pending, start: number, onNote?: (note: CloudNote) => void) {
+    if (item.kind === 'progress' || item.kind === 'reading-time') throw Error('无效的笔记操作。');
     const key = encodeURIComponent(item.key);
     const routes = {
       opened: ['POST', '/api/books/' + key + '/opened'],
@@ -604,6 +637,7 @@ export function readingOutbox(
 
   return {
     connected: current,
+    flushThoughts,
     recover,
     clearInterrupted,
     hasInterrupted: () => interrupted.size > 0,

@@ -1,8 +1,10 @@
+import { defaultFormat, type ChatFormat } from './chatFormat';
+import './chat-format.css';
 import { cloudState } from '../api/cloudState';
 import { useEffect, useState, type CSSProperties } from 'react';
 import { libraryStorageKey } from '../api/client';
 
-type Display = {
+type Display = ChatFormat & {
   font: number;
   sessions: 'adaptive' | 'side' | 'single';
   mode: 'adaptive' | 'popup' | 'split';
@@ -11,7 +13,8 @@ type Display = {
   height: number;
 };
 const defaults: Display = {
-  font: 17,
+  ...defaultFormat,
+  font: 16,
   sessions: 'adaptive',
   mode: 'adaptive',
   edge: 'right',
@@ -32,7 +35,13 @@ function load(): Display {
   const raw = saved();
   const valid = (value: number | undefined, min: number, max: number): value is number =>
     typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
+  const format = { ...defaultFormat };
+  for (const field of Object.keys(defaultFormat) as (keyof ChatFormat)[]) {
+    const value = raw[field];
+    if (typeof value === 'boolean') format[field] = value;
+  }
   return {
+    ...format,
     font: valid(raw.font, 10, 24) ? raw.font : defaults.font,
     // Older records lack an auto flag. Keep every saved width, including 320.
     width: valid(raw.width, 280, 800) ? raw.width : undefined,
@@ -199,24 +208,48 @@ export function BookChatDisplaySettings() {
 }
 export function ChatDisplaySettings() {
   const { values: v, update, failed } = useChatDisplay();
+  const markdownOff = !v.markdownUser && !v.markdownAnswer && !v.markdownPreview;
+  const toggle = (field: keyof ChatFormat, label: string, disabled = false) => (
+    <label>
+      <span>{label}</span>
+      <input type="checkbox" role="switch" checked={v[field]} aria-label={label} disabled={disabled}
+        onChange={(event) => update({ [field]: event.currentTarget.checked })} />
+    </label>
+  );
   return (
     <>
+      <section className="anx-panel anx-chat-display" aria-label="AI 会话设置">
+        <fieldset>
+          <legend>Markdown</legend>
+          {toggle('markdownUser', '在用户消息中渲染 Markdown')}
+          {toggle('markdownAnswer', '在回答消息中渲染 Markdown')}
+          {toggle('markdownPreview', '在文件和引用预览中渲染 Markdown')}
+        </fieldset>
+        <fieldset>
+          <legend>工具与过程</legend>
+          {toggle('expandDetails', '始终展开详细信息')}
+          {toggle('foldSteps', '折叠中间步骤')}
+        </fieldset>
+        <fieldset>
+          <legend>代码块</legend>
+          {toggle('foldCode', '默认折叠代码块', markdownOff)}
+          {toggle('highlightCode', '代码语法高亮', markdownOff)}
+          {toggle('wrapCode', '长行自动换行', markdownOff)}
+        </fieldset>
+        <fieldset>
+          <legend>外观</legend>
+          <label>
+            会话字号
+            <span className="flex items-center gap-2">
+              <input type="range" min={10} max={24} step={1} aria-label="会话字号"
+                value={v.font} onChange={(e) => update({ font: Number(e.target.value) })} />
+              <output>{v.font} px</output>
+            </span>
+          </label>
+        </fieldset>
+        {failed && <p role="alert">未能保存会话设置，请重新连接云库后核对。</p>}
+      </section>
       <section className="anx-panel space-y-4 p-4 text-sm">
-        <label className="block">
-          <span className="flex items-center justify-between">
-            会话字号<output>{v.font} px</output>
-          </span>
-          <input
-            className="mt-2 w-full"
-            type="range"
-            min={10}
-            max={24}
-            step={1}
-            aria-label="会话字号"
-            value={v.font}
-            onChange={(e) => update({ font: Number(e.target.value) })}
-          />
-        </label>
         <label className="block">
           会话列表
           <select
@@ -231,8 +264,7 @@ export function ChatDisplaySettings() {
           </select>
         </label>
         <p>自适应在宽屏并排显示。空间不足时可用「会话列表」切换对话。</p>
-        <p>字号在全局和书内共用。显示设置保存在当前云库。</p>
-        {failed && <p role="alert">未能保存显示设置，请重新连接云库后核对。</p>}
+        <p>全局和书内对话共用当前云库的会话设置。</p>
       </section>
       <BookChatDisplaySettings />
     </>

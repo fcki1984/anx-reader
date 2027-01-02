@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/services/model_transport.dart'
     show ModelUsage, streamModel;
+import 'package:anx_cloud_server/services/turn_assistance.dart';
 import 'package:http/http.dart' as http;
 import 'package:shelf/shelf_io.dart' as io;
 import 'package:test/test.dart';
@@ -194,6 +195,164 @@ void main() {
     });
   }
 
+  for (final inBook in [false, true]) {
+    for (final tools in [false, true]) {
+      test(
+          'inline follow-ups keep the Responses prefix (book=$inBook, tools=$tools)',
+          () async {
+        await configure();
+        await json('PATCH', 'web/state', {
+          'updates': [
+            {
+              'key': 'turn-assistance-v1',
+              'previous': null,
+              'value': jsonEncode({'followUp': 'inline'})
+            }
+          ]
+        });
+        String? book;
+        if (inBook) {
+          final uploaded = await client.post(
+              Uri.parse('http://127.0.0.1:${cloud.port}/api/books/import'),
+              headers: {...headers, 'x-filename': 'reader.txt'},
+              body: utf8.encode('第一章 合成读本\nchapter-fixture'));
+          expect(uploaded.statusCode, 201);
+          book = jsonDecode(uploaded.body)['bookKey'];
+        }
+        const suggestion = '还可以怎样理解？';
+        respond = (request) async {
+          final depth = (request['input'] as List)
+              .where((m) => m['type'] == 'function_call_output')
+              .length;
+          if (tools && depth < 2) {
+            return response(items: [
+              {...calculate(), 'call_id': 'call-$depth'}
+            ]);
+          }
+          return response(
+              items: [text('$public<followups>$suggestion</followups>')]);
+        };
+        _Map? prior;
+        List? prefix;
+        for (var round = 1; round <= 2; round++) {
+          final q = {
+            'role': 'user',
+            'id': 'q-$round',
+            'content': 'question-$round'
+          };
+          final start = requests.length;
+          final events = await call('POST', 'ai/chat/stream', {
+            'sessionId': sid,
+            'submissionId': '$attempt-$round',
+            'cloudMaintenance': true,
+            'sameTurnSuggestions': true,
+            'turnAssistance': <String, dynamic>{},
+            if (inBook) ...{
+              'bookKey': book,
+              'scope': 'current_chapter',
+              'chapterText': 'chapter-fixture'
+            },
+            if (prior != null) 'revision': prior['revision'],
+            if (tools) 'grants': ['calculator'],
+            'sessionWrite': {
+              ...?prior,
+              'id': sid,
+              if (inBook) 'bookKey': book,
+              'messages': [...?prior?['messages'] as List?, q],
+            },
+            'messages': [q],
+          });
+          expect(events, contains('event: done'), reason: events);
+          final terminal = jsonDecode(events.split('event: done\ndata: ').last);
+          expect(terminal['suggestions'], [suggestion]);
+          expect(terminal['text'], public);
+          final batch = requests.skip(start).toList();
+          expect(batch, hasLength(tools ? 3 : 1));
+          final initial = batch.first['input'] as List;
+          if (prefix != null) expect(initial.take(prefix.length), prefix);
+          expect(initial.last['content'], q['content']);
+          expect(jsonEncode(initial), isNot(contains('function_call_output')));
+          List? previous;
+          for (final request in batch) {
+            expect(request['prompt_cache_key'],
+                requests.first['prompt_cache_key']);
+            final frames = request['input'] as List;
+            expect(frames.first['role'], 'developer');
+            expect(frames[1],
+                {'role': 'user', 'content': TurnAssistance.inlinePrompt});
+            expect('<followups>'.allMatches(jsonEncode(frames)), hasLength(1));
+            if (inBook) {
+              expect(frames[2]['role'], 'user');
+              expect(frames[2]['content'], contains('chapter-fixture'));
+            }
+            if (previous != null)
+              expect(frames.take(previous.length), previous);
+            expect(jsonEncode(frames), isNot(contains(suggestion)));
+            previous = frames;
+          }
+          prior = await lastSession();
+          expect(prior['messages'].last['content'], public);
+          expect(jsonEncode(prior), isNot(contains('<followups>')));
+          expect(jsonEncode(prior), isNot(contains('chapter-fixture')));
+          prefix = initial;
+        }
+      });
+    }
+  }
+
+  test(
+      'saved answer, terminal event and reconnect share one whole-turn measurement',
+      () async {
+    await configure();
+    respond = (_) async {
+      final first = requests.length == 1;
+      if (!first) await Future<void>.delayed(const Duration(milliseconds: 45));
+      return {
+        ...response(items: first ? [text('先核算'), calculate()] : null),
+        'usage': {
+          'input_tokens': first ? 100 : 160,
+          'input_tokens_details': {'cached_tokens': first ? 0 : 100},
+          'output_tokens': first ? 10 : 20,
+          'output_tokens_details': {'reasoning_tokens': first ? 0 : 7},
+          'total_tokens': first ? 110 : 180,
+        },
+      };
+    };
+    final events = await ask(tools: true);
+    expect(requests, hasLength(2));
+    final saved = (await lastSession())['messages'].last;
+    expect(saved['content'], public);
+    expect(saved['toolSteps'].first['text'], '先核算');
+    final usage = saved['usage'];
+    final terminal = jsonDecode(events.split('event: done\ndata: ').last);
+    final resumed = await receipt();
+    expect(resumed['messageId'], saved['id']);
+    // Reconnect follows the receipt to the authoritative chat message.
+    final messages = (await lastSession())['messages'] as List;
+    final restored =
+        messages.singleWhere((m) => m['id'] == resumed['messageId']);
+    for (final field in [
+      'inputTokens',
+      'outputTokens',
+      'totalTokens',
+      'cacheReadTokens',
+      'reasoningTokens',
+      'firstTokenMs',
+      'elapsedMs'
+    ]) {
+      expect(terminal['usage'][field], usage[field]);
+      expect(restored['usage'][field], usage[field]);
+    }
+    expect(usage['inputTokens'], 260);
+    expect(usage['outputTokens'], 30);
+    expect(usage['totalTokens'], 290);
+    expect(usage['cacheReadTokens'], 100);
+    expect(usage['reasoningTokens'], 7);
+    expect(usage['firstTokenMs'], greaterThanOrEqualTo(0));
+    expect(
+        usage['elapsedMs'] - usage['firstTokenMs'], greaterThanOrEqualTo(40));
+  });
+
   for (final revoke in [false, true]) {
     test(
         'changing ${revoke ? "main key" : "memory task"} during tools checks only active permissions',
@@ -373,9 +532,11 @@ void main() {
       'usageMetadata': {
         'promptTokenCount': 101,
         'cachedContentTokenCount': 20,
-        'candidatesTokenCount': 20,
         'thoughtsTokenCount': 17
       }
+    });
+    usage.observe({
+      'usageMetadata': {'candidatesTokenCount': 20, 'totalTokenCount': 138}
     });
     usage.finish();
     final calls = usage.totals['requests'] as List;
@@ -386,10 +547,35 @@ void main() {
       'request': 4,
       'inputTokens': 101,
       'cacheReadTokens': 20,
-      'outputTokens': 37
+      'outputTokens': 37,
+      'totalTokens': 138,
+      'reasoningTokens': 17
     });
     expect(usage.totals['lastCacheReadTokens'], 20);
     expect(usage.totals['cacheReadTokens'], isNull);
+  });
+
+  test(
+      'Chat Completions reports reasoning within output and rejects unsafe totals',
+      () {
+    final usage = ModelUsage();
+    for (var i = 0; i < 2; i++) {
+      usage.observe({
+        'usage': {
+          'prompt_tokens': 5000000000000000,
+          'completion_tokens': 12,
+          'prompt_cache_hit_tokens': 0,
+          'completion_tokens_details': {'reasoning_tokens': 4}
+        }
+      });
+      usage.finish();
+    }
+    expect(usage.totals['inputTokens'], isNull);
+    expect(usage.totals['totalTokens'], isNull);
+    expect(usage.totals['outputTokens'], 24);
+    expect(usage.totals['reasoningTokens'], 8);
+    expect(usage.totals['cacheReadTokens'], 0);
+    expect(usage.totals['requests'].first['totalTokens'], 5000000000000012);
   });
 
   test(
@@ -403,6 +589,8 @@ void main() {
           'contextLimit': 2048
         },
         systemPrompt: 'fixture',
+        chatTurn: true,
+        turnContext: 'this turn only',
         messages: [
           {'role': 'user', 'content': 'saved-frontier moved-pin ${"长" * 8000}'},
           {'role': 'assistant', 'content': 'old-reply'},
@@ -417,6 +605,7 @@ void main() {
       'saved-frontier',
       'moved-pin',
       'remember-user',
+      'this turn only',
       'now-question'
     ]) {
       expect(value.allMatches(prompt), hasLength(1), reason: prompt);

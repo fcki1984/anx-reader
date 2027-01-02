@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { MoreHorizontal, Plus } from 'lucide-react';
+import { ChatSettingsLink } from './ChatSettingsLink';
+import { MoreHorizontal, Plus, Settings2 } from 'lucide-react';
 import './chat-menu.css';
 
 export function ChatMenu({
@@ -76,7 +77,9 @@ export function ChatMenu({
       // intersection needs protecting when choosing above or below.
       const scroll = row?.closest('[data-chat-scroll]')?.getBoundingClientRect();
       const top = bubble && scroll ? Math.max(bubble.top, scroll.top) : bounds.top;
-      const bottom = bubble && scroll ? Math.min(bubble.bottom, scroll.bottom) : bounds.bottom;
+      // The reply actions are below the text. Leave their own trigger
+      // reachable when the panel opens underneath a short answer.
+      const bottom = bubble && scroll ? Math.min(Math.max(bubble.bottom, bounds.bottom), scroll.bottom) : bounds.bottom;
       const above = bubble
         ? top > window.innerHeight - bottom
         : up
@@ -146,8 +149,9 @@ export function ChatMenu({
 
 export function ChatMore({ children }: { children: ReactNode }) {
   return (
-    <ChatMenu label="会话菜单" icon={<MoreHorizontal size={20} />} up={false}>
+    <ChatMenu label="会话菜单" className="anx-current-actions" icon={<MoreHorizontal size={20} />} up={false}>
       {children}
+      <ChatSettingsLink item="display"><Settings2 size={16} />AI 会话设置</ChatSettingsLink>
     </ChatMenu>
   );
 }

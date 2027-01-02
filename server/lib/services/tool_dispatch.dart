@@ -23,7 +23,7 @@ class _ToolDispatch {
   final Map<String, ReaderTool> tools;
   final void Function() checkAccess;
   final void Function(List<Json>)? notify;
-  final void Function(String, String?, int)? finished;
+  final void Function(String, String?, int, int?)? finished;
   final void Function(String, Json, AiFailure)? failed;
   final void Function(String, Json)? recovered;
   final _ids = <String>{};
@@ -170,7 +170,7 @@ class _ToolDispatch {
     final receipt =
         _steps[index] = toolReceipt(name, error ? 'failed' : 'success', result);
     finished?.call(name, rejected ? 'tool_failed' : failure?.code,
-        elapsed.elapsedMilliseconds);
+        elapsed.elapsedMilliseconds, failure?.status);
     final outcome =
         (result: result, receipt: receipt, error: error, failure: failure);
     if (track) _trackQuery(call, outcome);

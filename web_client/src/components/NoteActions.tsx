@@ -133,7 +133,7 @@ export function ImportNotes({
   return (
     <ShelfDialog title="导入单书笔记" busy={busy} close={close}>
       <div className="space-y-3">
-        <p>仅导入可信的 JSON。相同位置的划线和书签可能更新，已有讨论按楼层去重。导入结果会同步到其他设备。</p>
+        <p>仅导入可信的 JSON。相同位置的划线和书签可能更新，已有想法按消息编号去重。导入结果会同步到其他设备。</p>
         <select
           className={pill + ' w-full'}
           aria-label="导入目标书"
@@ -254,7 +254,7 @@ export function DeleteSelection({
   }
   return (
     <ShelfDialog title={'删除选中的 ' + selected.length + ' 条笔记？'} busy={busy} close={close}>
-      <p>其中包含 {selected.filter((n) => n.replyTo).length} 条回复。操作会同步到其他设备，无法撤销。</p>
+      <p>只删除选中的内容。操作会同步到其他设备，无法撤销。</p>
       {selected.some((n) => (n.type === 'highlight' || n.type === 'underline') && n.readerNote?.trim()) && (
         <p>选中标注的附带手记也会删除。如需保留手记，请取消选择后单独移除标注。</p>
       )}

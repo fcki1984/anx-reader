@@ -51,9 +51,16 @@ beforeEach(async () => {
   logs = {
     enabled: true,
     limit: 300,
+    total: 2,
+    capacityMb: 10,
+    level: 'INFO',
+    sizeBytes: 120,
+    activeBytes: 120,
+    segments: 1,
     entries: [
       {
         id: 2,
+        level: 'ERROR',
         atMs: 1711234567000,
         category: 'model',
         status: 'error',
@@ -62,7 +69,7 @@ beforeEach(async () => {
         code: 'rate_limited',
         message: '稍后重试',
       },
-      { id: 1, atMs: 1711234560000, category: 'backup', status: 'ok', durationMs: 42 },
+      { id: 1, level: 'INFO', atMs: 1711234560000, category: 'backup', status: 'ok', durationMs: 42 },
     ],
   };
   calls.length = 0;
@@ -78,6 +85,10 @@ beforeEach(async () => {
       fail = undefined;
       return Response.json(current, { status: current.status });
     }
+    if (url === '/api/admin/logs?since=1.2.INFO.10') return Response.json({ unchanged: true });
+    if (url === '/api/admin/logs?trace=AI-abcdef0123456789') {
+      return Response.json({ ...logs, entries: logs.entries.slice().reverse() });
+    }
     if (url === '/api/admin/logs?before=1.99') {
       return Response.json({
         ...logs,
@@ -86,8 +97,15 @@ beforeEach(async () => {
       });
     }
     if (url === '/api/admin/logs') {
-      if (method === 'PATCH') logs.enabled = body.enabled;
-      if (method === 'DELETE') logs.entries = [];
+      if (method === 'PATCH') {
+        Object.assign(logs, body);
+        logs.enabled = logs.level !== 'OFF';
+      }
+      if (method === 'DELETE') {
+        logs.entries = [];
+        logs.total = logs.sizeBytes = logs.activeBytes = logs.segments = 0;
+        delete logs.nextBefore;
+      }
       return Response.json(logs);
     }
     if (url === '/api/admin/backups') return Response.json(data);
@@ -210,21 +228,51 @@ it('preserves the saved offset, protects a concurrent edit and recovers after a 
   expect(el.querySelector<HTMLInputElement>('[type=number]')!.value).toBe('11');
 });
 
-it('shows log details, allows refreshing while disabled and requires confirmation to clear without enabling', async () => {
+const level = () => el.querySelector<HTMLSelectElement>('[aria-label="记录级别"]')!;
+async function changeLevel(next: string) {
+  await act(async () => {
+    level().value = next;
+    level().dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await tick();
+}
+async function capacity(next: string) {
+  await value('总容量（MB）', next);
+  await act(async () => {
+    el.querySelector('input')!.dispatchEvent(new Event('focusout', { bubbles: true }));
+  });
+  await tick();
+}
+
+it('uses one level for recording and viewing and clears hidden history only after confirmation', async () => {
   await mount(<CloudLogs />);
   expect(el.textContent).toContain('模型 · 失败');
-  expect(el.textContent).toContain('310 ms · HTTP 429 · rate_limited · 稍后重试');
-  expect(el.textContent).toContain('最多保留最近 300 条');
-  await click(toggle());
-  expect(calls.at(-1)).toMatchObject({ method: 'PATCH', body: { enabled: false }, device: 'web-test' });
+  expect(el.textContent).toContain('记录和显示 INFO、WARNING、ERROR');
+  expect(el.textContent).not.toContain('稍后重试');
+  await click(el.querySelector<HTMLButtonElement>('.log-event')!);
+  expect(el.textContent).toContain('310 ms');
+  expect(el.textContent).toContain('rate_limited · 稍后重试');
+  expect(el.textContent).toContain('每段 1 MB');
+  expect(el.querySelectorAll('select')).toHaveLength(1);
+  expect([...level().options].map((option) => option.value)).toEqual([
+    'DEBUG',
+    'INFO',
+    'WARNING',
+    'ERROR',
+    'OFF',
+  ]);
+  await changeLevel('OFF');
+  expect(calls.at(-1)).toMatchObject({ method: 'PATCH', body: { level: 'OFF' }, device: 'web-test' });
   await click('刷新日志');
-  expect(toggle().checked).toBe(false);
+  expect(level().value).toBe('OFF');
+  expect(el.textContent).toContain('已停止写入，仍可查看全部历史日志');
   expect(el.querySelectorAll('li')).toHaveLength(2);
-  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
-  vi.stubGlobal('confirm', confirm);
   await click('清空日志');
+  expect(el.textContent).toContain('当前级别下未显示的记录');
+  await click('取消');
   expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
   await click('清空日志');
+  await click('确认清空');
   expect(calls.at(-1)).toMatchObject({
     method: 'DELETE',
     url: '/api/admin/logs',
@@ -232,10 +280,59 @@ it('shows log details, allows refreshing while disabled and requires confirmatio
     device: 'web-test',
   });
   expect(find('清空日志').disabled).toBe(true);
-  expect(toggle().checked).toBe(false);
-  expect(el.textContent).toContain('暂无运行日志');
-  await click(toggle());
+  expect(level().value).toBe('OFF');
+  expect(el.textContent).toContain('已清空运行日志');
+  await changeLevel('DEBUG');
   expect(logs.enabled).toBe(true);
+  expect(el.textContent).toContain('记录和显示 DEBUG、INFO、WARNING、ERROR');
+});
+
+it('can clear records hidden by ERROR, validates capacity and confirms removing older segments', async () => {
+  logs = { ...logs, entries: [], segments: 3, sizeBytes: 2300000, activeBytes: 202848, level: 'ERROR' };
+  await mount(<CloudLogs />);
+  expect(el.textContent).toContain('当前级别下暂无记录');
+  expect(find('清空日志').disabled).toBe(false);
+  for (const bad of ['', '0', '-1', '1.5']) {
+    await capacity(bad);
+    expect(el.textContent).toContain('请输入至少 1 MB');
+  }
+  await capacity('2');
+  expect(el.textContent).toContain('移除最早的 1 段');
+  await click('取消');
+  expect(calls).toHaveLength(1);
+  await capacity('1');
+  await click('确认调整');
+  expect(calls.at(-1)).toMatchObject({ method: 'PATCH', body: { capacityMb: 1 } });
+  await capacity('20');
+  expect(calls.at(-1)).toMatchObject({ method: 'PATCH', body: { capacityMb: 20 } });
+  await click('清空日志');
+  await click('确认清空');
+  expect(logs.total).toBe(0);
+});
+
+it('reuses unchanged pages, opens one chronological trace and returns to the journal', async () => {
+  logs.revision = '1.2';
+  logs.nextBefore = '1.99';
+  for (const entry of logs.entries) {
+    entry.trace = 'AI-abcdef0123456789';
+    entry.related = true;
+  }
+  await mount(<CloudLogs />);
+  await click('刷新日志');
+  expect(calls.at(-1)?.url).toBe('/api/admin/logs?since=1.2.INFO.10');
+  await click(el.querySelector<HTMLButtonElement>('.log-event')!);
+  await click('同一轮会话记录');
+  expect(calls.at(-1)?.url).toBe('/api/admin/logs?trace=AI-abcdef0123456789');
+  expect(el.querySelector('li')!.textContent).toContain('备份');
+  await click('返回日志');
+  expect(el.querySelector('li')!.textContent).toContain('模型');
+  expect(el.textContent).toContain('310 ms');
+  await click('更早日志');
+  await click(el.querySelector<HTMLButtonElement>('.log-event')!);
+  await click('同一轮会话记录');
+  await click('返回日志');
+  expect(el.textContent).toContain('808 ms');
+  expect(calls.at(-1)?.url).toBe('/api/admin/logs?before=1.99');
 });
 
 it('never reports failed writes as successful and allows another read after a permissions error', async () => {
@@ -244,9 +341,9 @@ it('never reports failed writes as successful and allows another read after a pe
   expect(el.textContent).toContain('请使用登录当前云库的网页');
   await click('刷新日志');
   fail = { status: 503, error: 'log_unavailable' };
-  await click(toggle());
+  await changeLevel('OFF');
   expect(el.textContent).toContain('操作未确认');
-  expect(toggle().checked).toBe(true);
+  expect(level().value).toBe('INFO');
   expect(el.querySelectorAll('li')).toHaveLength(2);
 });
 
@@ -301,20 +398,18 @@ it('navigates older log pages and clears from an older page only after confirmat
   logs = { ...logs, total: 303, sizeBytes: 1048576, nextBefore: '1.99' };
   await mount(<CloudLogs />);
   expect(el.textContent).toContain('共 303 条');
-  expect(el.textContent).toContain('1.00 MiB');
+  expect(el.textContent).toContain('1.00 / 10 MB');
   await click('更早日志');
+  await click(el.querySelector<HTMLButtonElement>('.log-event')!);
   expect(el.textContent).toContain('808 ms');
   expect(calls.at(-1)?.device).toBe('web-test');
   await click('较新日志');
+  await click(el.querySelector<HTMLButtonElement>('.log-event')!);
   expect(el.textContent).toContain('310 ms');
   await click('更早日志');
-  vi.stubGlobal(
-    'confirm',
-    vi.fn(() => true),
-  );
-  logs = { ...logs, total: 0, sizeBytes: 0, nextBefore: undefined };
   await click('清空日志');
-  expect(el.textContent).toContain('暂无运行日志');
+  await click('确认清空');
+  expect(el.textContent).toContain('已清空运行日志');
   expect(el.textContent).not.toContain('808 ms');
 });
 
@@ -346,6 +441,7 @@ it('refreshes current logs while enabled, holds older pages still and hides a de
   const pages = calls.length;
   await advance();
   expect(calls).toHaveLength(pages);
+  await click(el.querySelector<HTMLButtonElement>('.log-event')!);
   expect(el.textContent).toContain('808 ms');
   fail = { status: 409, error: 'logs_changed' };
   await act(async () => {
@@ -355,7 +451,7 @@ it('refreshes current logs while enabled, holds older pages still and hides a de
   expect(el.textContent).not.toContain('808 ms');
   await click('刷新日志');
   expect(el.textContent).toContain('共 304 条');
-  await click(toggle());
+  await changeLevel('OFF');
   const stopped = calls.length;
   await advance();
   expect(calls).toHaveLength(stopped);

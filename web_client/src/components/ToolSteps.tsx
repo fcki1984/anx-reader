@@ -1,7 +1,12 @@
-import { memo, useEffect, useState, type ReactNode } from 'react';
+import { memo, useContext, useEffect, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { chatParams } from './conversationSearch';
-import { ChevronRight } from 'lucide-react';
+import {
+  BookOpen, Calculator, ChevronDown, FileText, Globe, Layers, NotebookTabs, Wrench,
+} from 'lucide-react';
+import { ChatFormatContext } from './chatFormat';
+import './chat-format.css';
+import { ReadingMarkdown } from './ReadingMarkdown';
 import type { ChatToolSource, ToolReceipt, ToolSource } from '../api/types';
 import { nativeExternalLink } from '../nativeHost';
 import { toolName } from './ReadingTools';
@@ -234,6 +239,7 @@ function ChatLink({ source }: { source: ChatToolSource }) {
 }
 
 function Source({ source, bookTitle }: { source: ToolSource; bookTitle?: string }) {
+  const format = useContext(ChatFormatContext);
   if (source.kind === 'chat') return <ChatLink source={source} />;
   if (source.kind === 'web') {
     const link = publicLink(source.url);
@@ -266,50 +272,100 @@ function Source({ source, bookTitle }: { source: ToolSource; bookTitle?: string 
           .filter(Boolean)
           .join(' · ')}
       </div>
-      <p className="text-[13px]">{excerpt}</p>
+      {format ? <ReadingMarkdown text={excerpt} preview /> : <p className="text-[13px]">{excerpt}</p>}
     </div>
   );
 }
 
-function ToolGroup({ steps, live }: { steps: ToolReceipt[]; live?: boolean }) {
-  const last = steps.at(-1)!;
+function toolIcon(name: string) {
+  return name.includes('book') || name === 'read_chapter' ? BookOpen
+    : name.includes('note') ? NotebookTabs : name.includes('web') ? Globe
+    : name === 'calculator' ? Calculator : name.includes('chat') ? FileText : Wrench;
+}
+
+function receipt(step: ToolReceipt) {
+  const summary = toolSummary(step);
+  const sources = step.status === 'success' && !unavailable(step) ? step.details : undefined;
+  if (!summary && !step.requiresConfirmation && !sources?.length) return null;
+  return <>
+    {summary && <div>{summary}</div>}
+    {sources?.map((row, i) => <Source key={i} source={row} bookTitle={step.bookTitle} />)}
+    {step.requiresConfirmation && <p>提议是否已应用，请查看确认记录。</p>}
+  </>;
+}
+
+function ToolDetails({ step, live }: { step: ToolReceipt; live?: boolean }) {
+  const format = useContext(ChatFormatContext);
+  const text = toolName(step.name) + ' · ' + resultStatus(step, live);
+  const more = receipt(step);
+  if (!format) return <li><strong>{text}</strong>{more}</li>;
+  const Icon = toolIcon(step.name);
+  const label = <><span className="anx-step-icon"><Icon size={16} aria-hidden /></span><span>{text}</span></>;
+  return <li>{more ? (
+    <details className="anx-step" open={format.expandDetails}>
+      <summary>{label}<ChevronDown size={16} aria-hidden /></summary>
+      <div className="anx-step-receipt">{more}</div>
+    </details>
+  ) : <div className="anx-step-label">{label}</div>}</li>;
+}
+
+function groupTitle(steps: ToolReceipt[], compact: boolean) {
+  const successful = steps.every(step => resultStatus(step) === '已完成');
+  if (compact && successful) return '已完成 ' + steps.length + ' 个步骤';
+  if (!compact && successful && steps.length > 1 && !steps.every(step => searchKinds.has(step.name))) {
+    const completed = steps.map(step => {
+      const search = searchKinds.get(step.name);
+      if (search) return '查阅了' + search;
+      if (step.name === 'read_chapter') return step.firstPage || step.page ? '读取了页面' : '读取了章节';
+      if (step.name === 'calculator') return '完成了计算';
+      if (step.name === 'current_time') return '查询了当前时间';
+      return '完成了' + toolName(step.name);
+    });
+    const actions = [...new Set(completed)];
+    if (actions.length <= 4) return actions.join('，') +
+      (steps.length !== actions.length ? ' · ' + steps.length + ' 步' : '');
+  }
+  return progress(steps);
+}
+
+function ToolGroup({ steps, live, children }: { steps: ToolReceipt[]; live?: boolean; children?: ReactNode }) {
+  const format = useContext(ChatFormatContext);
+  const last = steps.at(-1);
+  // A single call is its own receipt. Avoid two identical labels and a
+  // second click when there is no sequence to group.
+  const single = format && !format.foldSteps && steps.length === 1 ? last : undefined;
+  const more = single && receipt(single);
+  const Icon = single ? toolIcon(single.name) : Layers;
+  const pending = live && last?.status === 'pending';
+  const label = <>
+    <span className="anx-step-icon"><Icon size={16} aria-hidden /></span>
+    <span aria-live={live ? 'polite' : undefined}>
+      {pending ? (
+        <PendingCall key={steps.length + last.name} step={last} previous={steps.at(-2)} />
+      ) : !last ? '中间步骤' : format ? groupTitle(steps, format.foldSteps) : progress(steps)}
+    </span>
+  </>;
+  if (single && !more && !pending) return <div className="anx-tool-group" aria-label="工具过程">
+    <div className="anx-step-label">{label}</div>
+  </div>;
   return (
-    <details aria-label="工具过程" className="group/steps min-w-0 whitespace-normal text-xs leading-relaxed">
-      <summary className="flex min-h-8 cursor-pointer list-none items-center gap-1 text-[var(--anx-primary)] [&::-webkit-details-marker]:hidden">
-        <ChevronRight size={14} className="shrink-0 group-open/steps:rotate-90" aria-hidden />
-        <span className="min-w-0 [overflow-wrap:anywhere]" aria-live={live ? 'polite' : undefined}>
-          {live && last.status === 'pending' ? (
-            <PendingCall key={steps.length + last.name} step={last} previous={steps.at(-2)} />
-          ) : (
-            progress(steps)
-          )}
-        </span>
-      </summary>
-      <ol className="mb-1.5 max-h-[min(42dvh,22rem)] list-decimal space-y-3 overflow-y-auto overscroll-contain border-b border-[var(--anx-outline-variant)] pt-1 pr-1 pb-2 pl-9">
-        {steps.map((step, index) => {
-          const summary = toolSummary(step);
-          return (
-            <li key={index} className="[overflow-wrap:anywhere]">
-              <strong>
-                {toolName(step.name)} · {resultStatus(step, live)}
-              </strong>
-              {summary && <div className="text-[var(--anx-on-surface-variant)]">{summary}</div>}
-              {step.status === 'success' &&
-                !unavailable(step) &&
-                step.details?.map((row, i) => <Source key={i} source={row} bookTitle={step.bookTitle} />)}
-              {step.requiresConfirmation && <p>提议是否已应用，请查看确认记录。</p>}
-            </li>
-          );
-        })}
-      </ol>
+    <details aria-label="工具过程" className={'anx-tool-group' + (single ? ' anx-step' : '')}
+      open={single ? pending || format?.expandDetails : format && !format.foldSteps}>
+      <summary>{label}{(!single || more) && <ChevronDown size={16} aria-hidden />}</summary>
+      {single ? more && <div className="anx-step-receipt">{more}</div> :
+        <ol className="anx-tool-list">{children ?? steps.map((step, index) =>
+          <ToolDetails key={index} step={step} live={live} />)}
+        </ol>}
     </details>
   );
 }
 
 // Each SSE packet replaces the whole timeline. Key groups by their first entry
-// so that later calls, text deltas and the saved record keep disclosures open.
+// so later calls and text deltas keep the reader's own disclosure choices.
 export const ToolSteps = memo(function ToolSteps({ steps, live }: { steps?: ToolReceipt[]; live?: boolean }) {
+  const format = useContext(ChatFormatContext);
   if (!steps?.length) return null;
+  const compact = !!format?.foldSteps;
   const rows: ReactNode[] = [];
   let calls: ToolReceipt[] = [];
   let start = 0;
@@ -317,23 +373,18 @@ export const ToolSteps = memo(function ToolSteps({ steps, live }: { steps?: Tool
     if (step.name !== 'assistant_progress') {
       if (!calls.length) start = index;
       calls.push(step);
+      if (compact) rows.push(<ToolDetails key={index} step={step} live={live} />);
       continue;
     }
     if (step.status !== 'success' || typeof step.text !== 'string' || !step.text.trim()) continue;
-    if (calls.length) {
+    if (calls.length && !compact) {
       rows.push(<ToolGroup key={start} steps={calls} />);
       calls = [];
     }
-    rows.push(
-      <p
-        key={index}
-        data-assistant-progress=""
-        className="my-1.5 min-w-0 text-sm leading-relaxed whitespace-pre-wrap text-[var(--anx-on-surface-variant)] [overflow-wrap:anywhere]"
-      >
-        {step.text}
-      </p>,
-    );
+    const note = <p key={index} data-assistant-progress="" className="anx-progress-note">{step.text}</p>;
+    rows.push(compact ? <li key={index}>{note}</li> : note);
   }
+  if (compact) return rows.length ? <ToolGroup steps={calls} live={live}>{rows}</ToolGroup> : null;
   if (calls.length) rows.push(<ToolGroup key={start} steps={calls} live={live} />);
   return rows;
 });

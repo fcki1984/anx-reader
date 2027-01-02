@@ -1046,13 +1046,11 @@ function BookConversation({
         >
           {displayedMessages.map((m, index) => (
             <ChatBubble
+              display={display.values}
               key={JSON.stringify([sessionId, view.rowKey(m.id)])}
               generating={streaming || !!background.live}
               book
               message={m}
-              after={background.after.get(m.id)}
-              messages={displayedMessages}
-              jump={scroll.jump}
               imagePreview={attachment.preview(sessionId, m.id)}
               onJumpCitation={(citation) => showCitation(m, citation, displayedMessages[index - 1])}
               onPick={

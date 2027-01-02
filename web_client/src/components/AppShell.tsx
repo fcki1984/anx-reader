@@ -37,21 +37,24 @@ export function AppShell() {
   const items = [
     { to: '/', label: '书架', icon: BookOpen },
     ...(prefs.showStatisticsTab ? [{ to: '/statistics', label: '统计', icon: BarChart3 }] : []),
-    ...(prefs.showAiTab ? [{ to: '/ai', label: 'AI 对话', icon: Sparkles }] : []),
+    ...(prefs.showAiTab ? [{ to: '/ai', label: 'AI 会话', icon: Sparkles }] : []),
     ...(prefs.showNotesTab ? [{ to: '/notes', label: '笔记', icon: StickyNote }] : []),
     { to: '/settings', label: '设置', icon: Settings },
   ];
 
-  const searchButton = pathname !== '/' && (
+  const searchButton = (
     <button
       type="button"
       data-testid="global-search-btn"
       className="anx-search"
       title="全库搜索 (Ctrl+K)"
-      aria-label="全库搜索"
-      onClick={() => setSearchOpen(true)}
+      aria-label={pathname === '/' ? '在全库查找' : '全库搜索'}
+      onClick={() => {
+        if (pathname === '/') window.dispatchEvent(new Event('anx:open-shelf-search'));
+        else setSearchOpen(true);
+      }}
     >
-      <Search size={22} />
+      {narrow ? <Search size={22} /> : <span className="anx-nav-icon"><Search size={22} /></span>}
       {!narrow && <span>搜索</span>}
     </button>
   );
@@ -63,6 +66,7 @@ export function AppShell() {
     >
       <nav aria-label="主导航" className="anx-rail" data-hidden={hidden} onFocus={() => setHidden(false)}>
         <ReaderHelp logo />
+        {!narrow && <div className="anx-cloud-status"><ReadingAlert home /></div>}
         {!narrow && searchButton}
         {items.map(({ to, label, icon: Icon }) => (
           <React.Fragment key={to}>
@@ -81,7 +85,6 @@ export function AppShell() {
             </NavLink>}
           </React.Fragment>
         ))}
-        {!narrow && <div className="anx-cloud-status"><ReadingAlert home /></div>}
       </nav>
       <main
         className="min-w-0 flex-1 overflow-hidden"

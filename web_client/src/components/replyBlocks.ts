@@ -5,7 +5,7 @@ import type { AiCitation } from '../api/types';
 const titles = { pick: '选择话题', compare: '对照出处', mindmap: '思维导图', cards: '学习卡片' };
 export type Item = { text: string; depth: number; answer?: string };
 export type ListBlock = { kind: keyof typeof titles; title: string; items: Item[] };
-type Block = { kind: 'markdown'; text: string } | { kind: 'text'; text: string } | ListBlock;
+type Block = { kind: 'file'; name: string; text: string } | { kind: 'markdown'; text: string } | { kind: 'text'; text: string } | ListBlock;
 
 // A duplicate evidence number is ambiguous, including in imported chats.
 // Keep that number unavailable even if a third record has the same index.
@@ -66,8 +66,17 @@ function list(kind: ListBlock['kind'], body: string): ListBlock | undefined {
   if (items.length) return { kind, title: title ?? titles[kind], items };
 }
 
-export function replyBlocks(text: string): Block[] {
-  if (!text.includes('```')) return [{ kind: 'markdown', text }];
+// Only explicitly named Markdown fences are files. A plain markdown
+// example stays code. Do not fetch a URL or interpret a path as a file.
+function markdownFile(info: string) {
+  const match = /^(?:(?:markdown|md)\s+)?(?:(?:filename|title)=)?(?:"([^"]+)"|'([^']+)'|(\S+))$/i.exec(info);
+  if (!match) return;
+  const name = match[1] ?? match[2] ?? match[3];
+  return /^[^/\\<>:"|?*\x00-\x1f]{1,240}\.(?:md|markdown)$/i.test(name) ? name : undefined;
+}
+
+export function replyBlocks(text: string, interactive = true): Block[] {
+  if (!text.includes('```') && !text.includes('~~~')) return [{ kind: 'markdown', text }];
   const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/;
   const lines = text.replaceAll('\r\n', '\n').split('\n');
   const blocks: Block[] = [];
@@ -86,7 +95,14 @@ export function replyBlocks(text: string): Block[] {
       const end = fence.exec(lines[i]);
       if (end && end[1].startsWith(opening[1]) && !end[2].trim()) break;
     }
-    if (opening[1] !== '```' || !Object.hasOwn(titles, kind)) continue;
+    const name = markdownFile(kind);
+    if (name && i < lines.length) {
+      markdown(begin);
+      blocks.push({ kind: 'file', name, text: lines.slice(begin + 1, i).join('\n') });
+      start = i + 1;
+      continue;
+    }
+    if (!interactive || opening[1] !== '```' || !Object.hasOwn(titles, kind)) continue;
     markdown(begin);
     const body = lines.slice(begin + 1, i).join('\n');
     const valid = i < lines.length && list(kind as ListBlock['kind'], body);

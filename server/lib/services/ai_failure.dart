@@ -5,10 +5,11 @@ import 'package:http/http.dart' as http;
 /// Only codes from this catalogue can cross the service boundary. In
 /// particular, never persist or forward an upstream error body or URL.
 class AiFailure extends FormatException {
-  AiFailure(this.code, {bool unverified = false})
+  AiFailure(this.code, {bool unverified = false, this.status})
       : super((unverified ? '本次没查到可核实的最新消息。' : '') +
             (description(code) ?? '工具执行失败，请稍后重试。'));
   final String code;
+  final int? status;
 
   static const _services = {
     'agent': '检索子代理',
@@ -66,8 +67,10 @@ class AiFailure extends FormatException {
 
   factory AiFailure.httpStatus(String service, int status) {
     if (service == 'search') {
-      if (status == 404 || status == 405) return AiFailure('search_$status');
-      if (status >= 300 && status < 400) return AiFailure('search_redirect');
+      if (status == 404 || status == 405)
+        return AiFailure('search_$status', status: status);
+      if (status >= 300 && status < 400)
+        return AiFailure('search_redirect', status: status);
     }
     final category = switch (status) {
       401 || 403 || 429 => '$status',
@@ -75,7 +78,7 @@ class AiFailure extends FormatException {
       >= 500 && < 600 => '5xx',
       _ => 'http',
     };
-    return AiFailure('${service}_$category');
+    return AiFailure('${service}_$category', status: status);
   }
 
   factory AiFailure.upstream(String service, Object error) {
@@ -85,7 +88,8 @@ class AiFailure extends FormatException {
         return AiFailure('agent_format');
       }
       if (service == 'agent' && error.code.startsWith('model_')) {
-        return AiFailure(error.code.replaceFirst('model_', 'agent_'));
+        return AiFailure(error.code.replaceFirst('model_', 'agent_'),
+            status: error.status);
       }
       return error;
     }

@@ -64,11 +64,11 @@ it('does not re-import a mixed library or unresolved conflict as one book', () =
   for (const rows of [[note, { ...note, bookKey: 'other' }], [{ ...note, hasConflict: true }]])
     expect(() => matchNoteFile(exportNotesAsJson(rows, books), book)).toThrow();
 });
-it('renders plain text without inserting Markdown in the excerpt or removing reply IDs', () => {
+it('renders plain text without inserting Markdown in the excerpt or adding reply links', () => {
   const txt = exportNotesAsMarkdown([note], books, true, true);
   expect(txt).not.toContain('> 正文');
   expect(txt).not.toContain('### 序');
-  expect(txt).toContain('回复 #def');
+  expect(txt).not.toContain('回复 #def');
   expect(txt).toContain(note.readerNote);
 });
 
@@ -78,7 +78,7 @@ it('keeps the native fractional bookmark position in JSON and CSV', () => {
   expect(exportNotesAsCsv([bookmark], books)).toContain(',0.25,');
 });
 
-it('exports exact passage positions, full reply ancestry and readable references without fetching an omitted parent', () => {
+it('exports exact passage positions, flat messages and readable references without fetching an omitted parent', () => {
   const root = {
     ...note,
     thoughtId: 'root',
@@ -99,13 +99,15 @@ it('exports exact passage positions, full reply ancestry and readable references
   expect(markdown).toContain('> `epubcfi(/6/4)`');
   expect(markdown.match(/> 正文/g)).toHaveLength(1);
   expect(markdown).toContain('\n- **我** · #root');
-  expect(markdown).toContain('\n  - **AI** · #child · 回复 #root');
-  expect(markdown).toContain('\n    - **AI** · #grandchild · 回复 #child');
+  expect(markdown).toContain('\n- **AI** · #child');
+  expect(markdown).toContain('\n- **AI** · #grandchild');
+  expect(markdown.indexOf('#root')).toBeLessThan(markdown.indexOf('#child'));
+  expect(markdown.indexOf('#child')).toBeLessThan(markdown.indexOf('#grandchild'));
   expect(markdown).toContain('出处 · 笔记 · 第一');
-  expect(markdown).toContain('> 参考\n      > `epubcfi(/6/2)`');
+  expect(markdown).toContain('> 参考\n  > `epubcfi(/6/2)`');
   expect(markdown).not.toContain('bookKey');
   const detached = exportNotesAsMarkdown([grandchild], books);
-  expect(detached).toContain('回复 #child · 上级未关联');
+  expect(detached).not.toContain('回复 #child');
   expect(detached).not.toContain('根帖');
   expect(detached).not.toContain('子帖');
 });
@@ -129,7 +131,7 @@ it('does not lose cycles, duplicated IDs, changed quotes, orphan conflicts or ma
   const md = exportNotesAsMarkdown(records, books);
   for (const n of records) expect(md.split(n.readerNote)).toHaveLength(2);
   expect(md).toContain('另一段引文');
-  expect(md).toContain('回复 #a · 上级未关联');
+  expect(md).not.toContain('回复 #a');
   expect(md).toContain('冲突版本');
   expect(md).not.toContain('pendingId');
 });

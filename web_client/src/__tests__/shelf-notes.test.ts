@@ -84,15 +84,13 @@ it('never silently drops replies with matching text, orphan matches or another b
   const b = { ...a, noteKey: 'other', thoughtId: 'other', replyTo: 'a' };
   const other = { ...a, noteKey: 'b', bookKey: 'b2' };
   const rows = discussionRows([a, b, other, note]);
-  expect(rows).toEqual([
-    { note: other, replies: [] },
-    { note, replies: [a, b] },
-  ]);
-  expect(discussionRows([b])).toEqual([{ note: b, replies: [] }]);
-  const all = rows.flatMap((r) => [r.note, ...r.replies]);
+  expect(rows.map(r => r.messages)).toEqual([[note, a, b], [other]]);
+  const search = discussionRows([b], [a, b, note, other], '笔记');
+  expect(search).toEqual([{ note: b, messages: [b], total: 3, hits: [b] }]);
+  const all = rows.flatMap(r => r.messages);
   const books = new Map([['b', book]]);
   expect(JSON.parse(exportNotesAsJson(all, books)).notes).toHaveLength(4);
-  expect(exportNotesAsMarkdown(all, books)).toContain('回复 #post');
+  expect(exportNotesAsMarkdown(all, books)).not.toContain('回复 #post');
   expect(exportNotesAsCsv(all, books)).toContain("'=1+1");
 });
 it('treats commented highlights separately and compares numbered locators numerically', () => {

@@ -130,7 +130,7 @@ it('preserves two distinct, intentionally repeated replies after server confirma
       });
     expect(confirmed).toHaveLength(3);
     expect(confirmed[1].thoughtId).not.toBe(confirmed[2].thoughtId);
-    expect(discussionRows(confirmed)[0].replies).toHaveLength(2);
+    expect(discussionRows(confirmed)[0].messages).toHaveLength(3);
     for (const exported of [exportNotesAsJson, exportNotesAsMarkdown, exportNotesAsCsv]) {
       const raw = exported(confirmed, new Map());
       expect(raw.match(/两条相同的回复/g)).toHaveLength(2);

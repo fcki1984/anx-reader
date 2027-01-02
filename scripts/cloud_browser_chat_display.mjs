@@ -114,7 +114,7 @@ export async function checkDisplay({
   const start = url + '/ai?session=a1';
   await page.goto(start);
   await atEnd('a1');
-  assert.equal(await size('a1-7'), '17px');
+  assert.equal(await size('a1-7'), '16px');
   await move('a1-7');
   await select('a2');
   await atEnd('a2');
@@ -223,7 +223,7 @@ export async function checkDisplay({
     'PASS side-by-side at 720px, remote append while reading and at tail, synthetic streaming row growth and completion',
   );
   console.log(
-    'PASS global per-conversation anchors, tail, font 17/24, reload, list layout, nonpersistent quote',
+    'PASS global per-conversation anchors, tail, font 16/24, reload, list layout, nonpersistent quote',
   );
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(url + '/read/a');
@@ -267,9 +267,9 @@ export async function checkDisplay({
   await expand();
   assert(await chat.evaluate((el) => el.scrollWidth <= el.clientWidth));
   const block = row('a1-15');
-  const blocks = block.locator('.anx-book-block > .anx-book-block-scroll');
+  const blocks = block.locator('.anx-chat-code > pre, .anx-book-block > .anx-book-block-scroll');
   assert.equal(await blocks.count(), 3);
-  assert(await blocks.nth(0).evaluate((el) => el.scrollWidth > el.clientWidth));
+  assert(await blocks.nth(0).evaluate((el) => el.scrollWidth <= el.clientWidth && getComputedStyle(el).whiteSpace === 'pre-wrap'));
   assert(await blocks.nth(1).evaluate((el) => el.scrollWidth > el.clientWidth));
   assert.equal(await blocks.nth(2).innerText(), '┌────────┐\n│    书  │\n└────────┘');
   for (const [index, title] of ['代码或字符图', '表格', '字符图'].entries()) {
@@ -278,7 +278,7 @@ export async function checkDisplay({
     await dialog.waitFor();
     assert.equal((await dialog.boundingBox()).width, 320);
     assert.equal(
-      await dialog.locator('.anx-book-block-scroll').innerText(),
+      await dialog.locator(index === 0 ? 'pre' : '.anx-book-block-scroll').innerText(),
       await blocks.nth(index).innerText(),
     );
     if (index === 1) await snap('table-full');
@@ -403,7 +403,7 @@ export async function checkDisplay({
   await page.goto(url + '/read/b');
   await page.locator('[data-pdf-page] canvas').first().waitFor();
   await revealReaderToolbar(page);
-  await page.getByTitle('AI 对话', { exact: true }).click();
+  await page.getByTitle('书内 AI 对话', { exact: true }).click();
   await panel('bottom').waitFor();
   await picker.selectOption('b1');
   await atEnd('b1');
@@ -449,7 +449,7 @@ export async function checkDisplay({
   changeGeneration();
   await page.reload();
   await atEnd('a1');
-  assert.equal(await size('a1-7'), '17px');
+  assert.equal(await size('a1-7'), '16px');
   console.log(
     'PASS PDF inherited layout and popup, returned to EPUB chat anchor globally, generation isolation',
   );

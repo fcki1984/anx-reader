@@ -542,6 +542,8 @@ export interface GenerationSettings {
 }
 
 export interface RequestUsage {
+  totalTokens?: number;
+  reasoningTokens?: number;
   inputTokens?: number;
   outputTokens?: number;
   cacheReadTokens?: number;
@@ -588,6 +590,8 @@ export interface AiChatMessage {
   images?: { sessionId: string; revision: number; position: number; part: number }[];
   missingImage?: boolean;
   usage?: RequestUsage & {
+    firstTokenMs?: number;
+    elapsedMs?: number;
     requestCount?: number;
     firstInputTokens?: number;
     firstCacheReadTokens?: number;

@@ -427,7 +427,7 @@ it('does not reattach PDF originals across new sessions or books with identical 
   try {
     await view.open('library');
     await view.attachOriginal();
-    await act(async () => [...view.target.querySelectorAll('button')].find(b => b.textContent === '新对话')!.click());
+    await act(async () => view.target.querySelector<HTMLButtonElement>('[data-testid="ai-new-session-btn"]')!.click());
     const picker = () => view.target.querySelector<HTMLSelectElement>('[data-testid="ai-book-select"]')!;
     await view.until(() => !!picker() && !picker().disabled);
     expect(view.target.querySelector('[data-pdf-original]')).toBeNull();
@@ -1293,6 +1293,7 @@ for (const where of ['reader', 'library'] as const) {
       expect(live()?.textContent?.split(intro)).toHaveLength(2);
       expect(live()?.textContent).toContain('暂存出处');
       const first = groups()[0];
+      expect(first.open).toBe(false);
       await act(async () => first.querySelector('summary')!.click());
       await act(async () => handlers.onDelta?.(next));
       expect(first.nextElementSibling?.textContent).toBe(next);

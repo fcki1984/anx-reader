@@ -243,7 +243,7 @@ try {
     await page.getByTestId('ai-new-session-btn').click();
     await page.waitForURL('**/ai?session=');
     // React may commit the new draft after the navigation event.
-    await page.locator('.anx-conversation-heading .anx-chat-title').filter({ hasText: '新对话' }).waitFor();
+    await page.locator('.anx-conversation-heading .anx-chat-title').filter({ hasText: '新会话' }).waitFor();
     assert.equal(await page.getByTestId('ai-book-select').inputValue(), '');
     assert.equal(await page.getByTestId('ai-scope-select').inputValue(), 'general');
   };
@@ -270,7 +270,14 @@ try {
       });
   };
   page = await context.newPage();
-  if (process.env.CHECK_BACKGROUND) {
+  if (process.env.CHECK_REPLY_FORMAT) {
+    const { checkReplyFormat } = await import('./cloud_browser_reply_format.mjs');
+    await checkReplyFormat({ page, sessions, snap, url, flush, touch: !!process.env.CHECK_CHAT_TOUCH });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(streams, []);
+    console.log('PASS reply formatting stayed on loopback with no model requests');
+  } else if (process.env.CHECK_BACKGROUND) {
     const { checkBackgroundReply } = await import('./cloud_browser_background_reply.mjs');
     await checkBackgroundReply({ page, url, sessions, notifySession });
     assert.deepEqual(errors, []);
@@ -350,8 +357,12 @@ try {
   console.log('PASS global sync keeps a draft and waits for review before continuing the remote turn');
   await input().fill('在原会话写');
   await flush();
-  await page.getByRole('link', { name: 'AI 对话', exact: true }).click();
-  await page.waitForURL('**/ai?session=free');
+  await page.getByRole('link', { name: 'AI 会话', exact: true }).click();
+  await page.waitForURL('**/ai');
+  await expectText(input(), '全局空稿');
+  assert.equal(await page.locator('[data-chat-row]').count(), 0);
+  assert.equal(await page.getByTestId('ai-scope-select').inputValue(), 'general');
+  await choose('free');
   await expectText(input(), '独立对话的下一问');
   assert.equal(await book.inputValue(), '');
   await choose('a1');
@@ -423,12 +434,14 @@ try {
   await flush(other);
   await other.context().close();
   await page.goto(url + '/ai');
-  await page.waitForURL('**/ai?session=library');
+  await page.waitForURL('**/ai');
+  await expectText(input(), '全局空稿');
   assert.equal(await book.inputValue(), '');
-  assert.equal(await page.getByTestId('ai-scope-select').inputValue(), 'library');
+  assert.equal(await page.getByTestId('ai-scope-select').inputValue(), 'general');
+  assert.equal(await page.locator('[data-chat-row]').count(), 0);
   await choose('a1');
   await expectText(input(), '甲页正在写');
-  console.log('PASS independent browser contexts, two cloud drafts, explicit selection after reload and shared conversation choice');
+  console.log('PASS independent browser contexts, two cloud drafts, explicit selection after reload and independent new entries');
   await page.evaluate(() => {
     const read = FileReader.prototype.readAsDataURL;
     FileReader.prototype.readAsDataURL = function (file) {
@@ -615,7 +628,8 @@ try {
   // Neither action may redirect the open reader or its pending question.
   await flush();
   const peerChoice = await freshChat();
-  await peerChoice.waitForURL('**/ai?session=library');
+  await peerChoice.waitForURL('**/ai');
+  await expectText(input(peerChoice), '全局空稿');
   await choose('free', peerChoice);
   await choose('a2', peerChoice);
   await flush(peerChoice);
@@ -763,7 +777,9 @@ try {
   assert.equal(await inside().inputValue(), '');
   await flush();
   const remembered = await freshChat();
-  await remembered.waitForURL('**/ai?session=free');
+  await remembered.waitForURL('**/ai');
+  await expectText(input(remembered), '全局空稿');
+  await choose('free', remembered);
   await expectText(input(remembered), '独立对话的下一问');
   await remembered.context().close();
   assert.equal(streams.length, 3);
@@ -779,6 +795,9 @@ try {
   await page.keyboard.press('Escape');
   await editor.waitFor({ state: 'detached' });
   await manager.waitFor();
+  await snap('book-more-small');
+  await page.keyboard.press('Escape');
+  await manager.locator('dialog').waitFor({ state: 'detached' });
   await snap('book-manager-small');
   await page.keyboard.press('Escape');
   await manager.waitFor({ state: 'detached' });

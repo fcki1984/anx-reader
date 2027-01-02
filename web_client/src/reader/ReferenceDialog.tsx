@@ -7,11 +7,13 @@ export function ReferenceDialog({
   children,
   onClose,
   guardReaderTouch = false,
+  ownHeading = false,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
   guardReaderTouch?: boolean;
+  ownHeading?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const { held, release } = useReaderTouch(guardReaderTouch);
@@ -40,7 +42,7 @@ export function ReferenceDialog({
       }}
       className="m-auto flex max-h-[85dvh] w-[min(94vw,32rem)] flex-col rounded-2xl bg-[var(--anx-surface)] p-4 text-sm text-[var(--anx-on-surface)] shadow-xl backdrop:bg-black/35"
     >
-      <div className="flex items-center justify-between">
+      {!ownHeading && <div className="flex items-center justify-between">
         <h3 className="text-base font-semibold">{title}</h3>
         <button
           type="button"
@@ -50,7 +52,7 @@ export function ReferenceDialog({
         >
           <X size={18} />
         </button>
-      </div>
+      </div>}
       {children}
     </dialog>
   );

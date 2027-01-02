@@ -119,7 +119,7 @@ it('waits for one final trusted selection, ignores OCR, collapsed and programmat
   expect(sent).not.toHaveBeenCalled();
   await advance(200);
   expect(mark).toHaveBeenCalledTimes(1);
-  expect(mark).toHaveBeenCalledWith('143556', true);
+  expect(mark).toHaveBeenCalledWith(expect.objectContaining({ text: 'sample', cfi }), '143556', true);
   expect(sent).toHaveBeenCalledTimes(1);
   expect(sent).toHaveBeenCalledWith({
     usage: 'selection', scope: 'bound', provider: 'custom', bookKey: 'book', texts: ['sample'], targetLang: 'ja',

@@ -15,6 +15,7 @@ import '../auth/auth_service.dart';
 import '../auth/password_hasher.dart';
 import '../db/cloud_database.dart';
 import '../import/book_importer.dart';
+import '../services/shelf_cabinets.dart';
 import 'api_helpers.dart';
 import 'edition_routes.dart';
 import 'import_results.dart';
@@ -245,6 +246,7 @@ class UploadRoutes {
             'purpose',
             'groupKey',
             'groupCreatedAt',
+            'cabinetPath',
             'repairKey',
             'bookKey',
             'bookVersion',
@@ -253,7 +255,10 @@ class UploadRoutes {
           if (meta['purpose'] == 'import' && repair == null && group == null)
             'groupKey': 'group:root',
         },
-        if (row['folder'] != null) 'folder': row['folder'],
+        if (meta['cabinetPath'] != null)
+          'folder': ShelfCabinets(db).destination(meta['cabinetPath'],
+                CloudDatabase.inferFormat(meta['fileName'])) ?? '原书柜或丛书已移除'
+        else if (row['folder'] != null) 'folder': row['folder'],
         'fileName': meta['fileName'],
         'sizeBytes': job.size,
         if (meta['_contentKey'] != null) 'contentKey': meta['_contentKey'],
@@ -447,7 +452,7 @@ class UploadRoutes {
       throw _invalid;
     }
     final allowed = switch (purpose) {
-      'import' => ['groupKey', 'groupCreatedAt', 'repairKey'],
+      'import' => ['groupKey', 'groupCreatedAt', 'cabinetPath', 'repairKey'],
       'edition' => ['bookKey', 'bookVersion'],
       'blob' => ['kind', 'bookKey'],
       _ => throw _invalid,
@@ -486,6 +491,8 @@ class UploadRoutes {
             400, 'invalid_edition', 'Unsupported edition.');
       }
       if (body['repairKey'] != null && body['groupKey'] != null) throw _invalid;
+      if (body['cabinetPath'] != null &&
+          (body['repairKey'] != null || body['groupKey'] != 'group:root')) throw _invalid;
     }
     final normalized = <String, dynamic>{
       'purpose': purpose,
@@ -503,6 +510,12 @@ class UploadRoutes {
   // target even if a different device has since created a namesake.
   void _pinFolder(_Json meta, _Job? prior) {
     final group = meta['groupKey'] as String?;
+    final path = meta['cabinetPath'] as String?;
+    if (prior != null && prior.meta['cabinetPath'] != path) throw _conflict;
+    if (path != null && (prior == null || prior.state == 'uploading') &&
+        ShelfCabinets(db).destination(path, CloudDatabase.inferFormat(meta['fileName'])) == null) {
+      throw _folderChanged;
+    }
     if (group == null || group == 'group:root') return;
     if (prior != null) {
       if (prior.meta['groupKey'] != group) throw _conflict;
@@ -564,6 +577,7 @@ class UploadRoutes {
         'fileName': name,
         'sizeBytes': size,
         if (params.containsKey('groupKey')) 'groupKey': params['groupKey'],
+        if (params.containsKey('cabinetPath')) 'cabinetPath': params['cabinetPath'],
         if (params.containsKey('groupCreatedAt'))
           'groupCreatedAt': params['groupCreatedAt'],
         if (params.containsKey('repairKey')) 'repairKey': params['repairKey'],
@@ -997,6 +1011,7 @@ class UploadRoutes {
     return library.importBook(
         request({
           if (meta['groupKey'] != null) 'groupKey': meta['groupKey'],
+          if (meta['cabinetPath'] != null) 'cabinetPath': meta['cabinetPath'],
           if (meta['groupCreatedAt'] != null)
             'groupCreatedAt': meta['groupCreatedAt'],
           if (meta['repairKey'] != null) 'repairKey': meta['repairKey'],

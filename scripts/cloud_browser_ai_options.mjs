@@ -144,7 +144,7 @@ export async function checkAiOptions({ page, tab, button, read, wait, snap, widt
     await options.selectOption('inline');
     assert(!(await page.getByLabel('追问推理强度').count()));
     await width(1180);
-    await tab('AI 对话');
+    await tab('AI 会话');
     const input = page.getByTestId('ai-chat-input');
     const send = async (q, chunks) => {
       answer = chunks;
@@ -184,7 +184,7 @@ export async function checkAiOptions({ page, tab, button, read, wait, snap, widt
     await button('智能追问建议').click();
     assert.equal(await options.inputValue(), 'inline');
     await options.selectOption('');
-    await tab('AI 对话');
+    await tab('AI 会话');
     await send('关闭追问', ['仅本次回答。']);
     assert.equal(calls.length, 5);
     assert(!JSON.stringify(calls[4].body).includes('<followups>'));

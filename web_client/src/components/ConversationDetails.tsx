@@ -1,3 +1,4 @@
+import { ChevronRight, SquarePen } from 'lucide-react';
 import { configuredLabel } from '../api/optionalModels';
 import { useState } from 'react';
 import { useNativeHost } from '../nativeHost';
@@ -186,8 +187,9 @@ export function MessageExtras({ message: m, imagePreview }: {
 }
 
 export function SessionDetails({
-  session, config, tip, pinnedLabels, onSave, onRevision, disabled,
+  session, config, tip, pinnedLabels, onSave, onRevision, disabled, inMenu,
 }: {
+  inMenu?: boolean;
   session: AiSession;
   pinnedLabels: string[];
   config?: CloudServicesConfig;
@@ -217,7 +219,7 @@ export function SessionDetails({
           setTags(chatTags(session).join('，'));
         }}
       >
-        标题与标签
+        {inMenu && <SquarePen />}标题与标签{inMenu && <ChevronRight className="ml-auto" />}
       </button>
     );
   const stale = editing.revision !== session.revision;

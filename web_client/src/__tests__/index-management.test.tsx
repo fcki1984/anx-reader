@@ -210,7 +210,7 @@ it('keeps the active model separate and filters, selects and continues only miss
     expect(keyword).toHaveBeenLastCalledWith({ second: 'new' });
     expect(button('更新所选关键词（1）')).toBeDefined();
     await click(button('全部'));
-    expect(el.querySelector('article[aria-label="图册 索引状态"]')?.textContent).toContain('不适用');
+    expect(el.textContent).not.toMatch(/图册|CBZ|不适用/);
     await click(el.querySelector('[aria-label="选择《河畔》"]')!);
     catalog.mockResolvedValue({
       selected: 'e5',
@@ -350,19 +350,19 @@ it('does not rebase a stale edit on another browser’s updated plan', async () 
   }
 });
 
-it('explains full but unequal coverage, excluded comics and independent PDF checks from the library catalog', async () => {
+it('explains full but unequal coverage, hides comics and independent PDF checks from the library catalog', async () => {
   const ready: IndexBook = { ...update, keywords: 'current', semantic: 'current' };
   const comic: IndexBook = { ...ready, keywords: 'unsupported', semantic: 'unsupported', format: 'cbz' };
   const books: IndexBook[] = [
     ...Array.from({ length: 79 }, (_, i) => ({ ...ready, title: '合成书 ' + i, bookKey: 'epub-' + i })),
     { ...ready, bookKey: 'pdf', format: 'pdf', title: '合成页', gapPages: 45 },
     { ...ready, bookKey: 'mobi', format: 'mobi', title: '河边的树', semantic: 'unsupported' },
-    ...Array.from({ length: 17 }, (_, i) => ({ ...comic, title: '合成漫画 ' + i, bookKey: 'comic-' + i })),
+    ...Array.from({ length: 17 }, (_, i) => ({ ...comic, format: i ? 'cbz' : 'CBZ', title: '合成漫画 ' + i, bookKey: 'comic-' + i })),
   ];
   const { el, close, click, start, keyword, semantic } = await fixture(manual, {
     selected: 'e5',
     books,
-    tasks: [],
+    tasks: [{ kind: 'keywords', atMs: 42, failures: [{ bookKey: 'comic-0', reason: '漫画任务' }] }],
   });
   try {
     expect(el.textContent).toContain('关键词 81 / 81 本');
@@ -371,11 +371,18 @@ it('explains full but unequal coverage, excluded comics and independent PDF chec
     expect(el.textContent).toContain('PDF 待核对 45 页');
     expect(el.textContent).toContain('不代表整本书未建索引');
     expect(el.textContent).toContain('暂无待处理的索引');
-    const excluded = [...el.querySelectorAll('summary')].find((s) => s.textContent?.includes('17 本 CBZ'))!;
-    expect(excluded.textContent).toContain('不支持正文索引，未计入统计');
-    await click(excluded);
-    expect(excluded.parentElement!.querySelectorAll('li')).toHaveLength(17);
-    expect(excluded.parentElement!.textContent).toContain('《合成漫画 16》（CBZ）');
+    expect(el.textContent).not.toMatch(/CBZ|合成漫画|不支持正文索引，未计入统计|漫画任务/);
+    const all = [...el.querySelectorAll('button')].find((item) => item.textContent === '全部')!;
+    await click(all);
+    expect(el.textContent).not.toMatch(/CBZ|合成漫画|漫画任务/);
+    expect(el.textContent).toContain('待处理 0 本');
+    const query = el.querySelector<HTMLInputElement>('input[type=search]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(query, ' pDf ');
+      query.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(el.querySelectorAll('article')).toHaveLength(1);
+    expect(el.querySelector('article')!.textContent).toContain('合成页');
     expect(start).not.toHaveBeenCalled();
     expect(keyword).not.toHaveBeenCalled();
     expect(semantic).not.toHaveBeenCalled();

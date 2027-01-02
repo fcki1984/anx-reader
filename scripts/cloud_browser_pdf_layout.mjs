@@ -16,7 +16,7 @@ const dev = await createServer({
   server: { host: '127.0.0.1', port: 0, hmr: false, proxy: { '/api': { bypass: () => false } } },
   logLevel: 'error',
 });
-const pdf = makePdf({ twoSpreads: true });
+const pdf = makePdf({ twoSpreads: true, selectionSamples: true });
 const book = {
   title: 'Synthetic PDF • Long unbroken title '.repeat(8),
   format: 'pdf',
@@ -50,6 +50,18 @@ try {
   page.setDefaultNavigationTimeout(30000);
   page.on('pageerror', (e) => errors.push(e.message));
   await page.addInitScript(() => {
+    window.spoken = [];
+    Object.defineProperty(window, 'speechSynthesis', { value: {
+      getVoices: () => [{ name: 'Local English', voiceURI: 'test', localService: true, lang: 'en-US' }],
+      cancel() {}, pause() {}, resume() {},
+      speak: utterance => window.spoken.push(utterance.text),
+    } });
+    window.SpeechSynthesisUtterance = class {
+      constructor(text) { this.text = text; }
+    };
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async value => { window.fixtureClipboard = value; },
+    } });
     window.EventSource = class extends EventTarget {
       constructor() {
         super();
@@ -83,6 +95,7 @@ try {
       });
     if (p === '/api/auth/me')
       return route.fulfill({ json: { deviceId: 'mock', libraryId: 'temp', generation: 'first' } });
+    if (p === '/api/services/config') return route.fulfill({ json: { revision: 1, tts: { engine: 'browser', speed: 1 } } });
     if (p === '/api/ai/turns') return route.fulfill({ json: { turns: [] } });
     if (p === '/api/web/state') return state(route);
     if (p === '/api/books/pdf/preferences') {
@@ -122,6 +135,7 @@ try {
         items: [],
         notes: [],
         themes: [],
+        sessions: [],
         groups: [],
         tags: [],
         books: [],
@@ -154,17 +168,19 @@ try {
     );
     assert.deepEqual(blocked, [], 'Covered controls: ' + blocked.join(', '));
   };
-  const expected = ['zoomOut', 'fit', 'zoomIn', 'layout', 'filter', 'region', 'rotate', 'tts', 'ocr',
-    'ai', 'notes', 'search', 'display', 'thumbs', 'compare', 'toc'];
+  const expected = ['compare', 'ocr', 'region', 'search', 'ai', 'notes', 'tts', 'display', 'toc'];
   const bars = async () => {
     assert((await header.isVisible()) && (await footer.isVisible()));
     await ensureHit(page.locator('.anx-pdf-toolbar button, .anx-pdf-footer :is(input,button)'));
     assert(await header.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    assert(await footer.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
     const visible = await header.locator('[data-pdf-tool]').evaluateAll((els) => els.map(el => el.dataset.pdfTool));
-    assert.deepEqual(visible, expected.filter((key) => visible.includes(key)));
-    for (const id of ['zoomOut', 'fit', 'zoomIn', 'ocr', 'search', 'toc']) assert(visible.includes(id));
+    assert.deepEqual(visible, expected);
+    assert.deepEqual(await header.locator('.anx-pdf-actions > button').evaluateAll(els => els.map(el => el.title)),
+      ['并排阅读', '识别与校正', '框选批注', '书内搜索', '书内 AI 对话', '笔记与想法', '朗读', '阅读设置', '目录与书签', '更多阅读操作']);
     assert(await header.locator('button').evaluateAll((els) => els.every(el => el.offsetWidth >= 44 && el.offsetHeight >= 44)));
-    assert.equal(await header.locator('[title*="书签"]').count(), 0);
+    assert.deepEqual(await footer.locator('.anx-pdf-zoom button').evaluateAll(els => els.map(el => el.title)),
+      ['缩小', '恢复原始比例', '放大', '适宽', '适页']);
     assert.equal(await header.locator('button').last().getAttribute('title'), '更多阅读操作');
   };
   const geometry = () =>
@@ -182,7 +198,11 @@ try {
       await page.mouse.move(x + width / 2, y + height / 2);
       if (await header.isVisible()) await page.keyboard.press('Escape');
       await header.waitFor({ state: 'hidden' });
-      await page.touchscreen.tap(x + width / 2, y + height / 2);
+      const body = await page.evaluate(([x, y, width, height]) => [.65, .5, .35]
+        .flatMap(row => [.7, .5, .6, .4].map(col => ({ x: x + width * col, y: y + height * row })))
+        .find(({x, y}) => !document.elementFromPoint(x, y)?.closest('button,a')), [x, y, width, height]);
+      assert(body, 'a non-interactive point is available on the paper');
+      await page.touchscreen.tap(body.x, body.y);
     } else {
       // A scrolled or zoomed page may place a live PDF link at the top.
       const tapX = await page.evaluate(([x, y, width]) => [0.5, 0.8, 0.2]
@@ -317,7 +337,7 @@ try {
     await pdfTool(page, '朗读');
     const speech = page.locator('[data-speech-bar="pdf"]');
     await speech.waitFor();
-    await pdfTool(page, '搜索');
+    await pdfTool(page, '书内搜索');
     const close = button('关闭 PDF 面板');
     const input = page.getByLabel('书内关键词');
     await input.waitFor();
@@ -340,7 +360,7 @@ try {
     await close.click();
     await title('关闭朗读').click();
     await speech.waitFor({ state: 'hidden' });
-    await pdfTool(page, '目录');
+    await pdfTool(page, '目录与书签');
     await ensureHit(close);
     await page.getByText('Second', { exact: true }).click();
     await pageNumber(2);
@@ -395,16 +415,67 @@ try {
   await ensureHit(title('写想法'));
   assert((await page.evaluate(() => getSelection().toString())).includes('needle'));
   await snap('selection');
+  const menu = page.locator('[data-pdf-selection]');
+  const names = group => menu.getByRole('group', { name: group }).locator('button').evaluateAll(els => els.map(el => el.title));
+  assert.deepEqual(await names('首行操作'), ['复制', '写想法', '翻译', '解释', '问 AI', '标记', '更多']);
+  assert.deepEqual(await names('选文范围'), ['选词', '整句', '整段', '加上段', '撤销']);
+  await title('关闭选文菜单').click();
+  const breeze = page.locator('[data-pdf-offset]').filter({ hasText: 'Shore breeze.' });
+  const selectAt = async (start, end) => breeze.evaluate((el, [start, end]) => {
+    const range = document.createRange();
+    range.setStart(el.firstChild, start);
+    range.setEnd(el.firstChild, end);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+  }, [start, end]);
+  await selectAt(7, 9);
+  const selected = async expected => {
+    const plain = value => value.replace(/\s+/gu, '');
+    assert.equal(plain(await page.evaluate(() => getSelection().toString())), plain(expected));
+    assert.equal(plain(await menu.locator('[dir=auto]').first().textContent()), plain(expected));
+  };
+  await title('选词').waitFor();
+  await selected('re');
+  await title('选词').click();
+  await selected('breeze');
+  await title('整句').click();
+  await selected('Shore breeze.');
+  await title('整段').click();
+  await selected('Shore breeze. Calm sea. Still calm.');
+  await title('加上段').click();
+  await selected('first needle near top Shore breeze. Calm sea. Still calm.');
+  await snap('selection-expanded');
+  await title('撤销').click();
+  await selected('Shore breeze. Calm sea. Still calm.');
   await title('更多').click();
+  assert.deepEqual(await names('更多操作'), ['网页搜索', '摘录卡', '暂存为出处', '标记样式', '从选中处朗读']);
+  await snap('selection-more');
   await title('暂存为出处').click();
   await pinPdfToolbar(page);
   const staged = page.getByText(/已暂存选文/);
   await staged.waitFor();
   await ensureHit(staged);
   await staged.click();
+  await selectAt(15, 17);
+  await title('整句').click();
+  await selected('Calm sea.');
+  await title('更多').click();
+  await title('从选中处朗读').click();
+  await page.waitForFunction(() => window.spoken.at(-1) === 'Calm sea.');
+  await menu.waitFor({ state: 'hidden' });
+  await title('关闭朗读').click();
+  await selectAt(7, 9);
+  await title('选词').click();
+  await title('问 AI').click();
+  await page.getByPlaceholder('想问这段话的什么问题？').waitFor();
+  await page.locator('aside').getByText('breeze', { exact: true }).waitFor();
+  await snap('adjusted-quote');
+  await button('关闭书内 AI 对话').click();
+  await pinPdfToolbar(page);
   await title('上一页').click();
   await pageNumber(1);
-  console.log('PASS native drag selection and accessible selection menu');
+  console.log('PASS native drag, word/sentence/paragraph/previous/undo, adjusted AI quote, correct read-aloud sentence');
   const position = await geometry();
   await region.click();
   const layer = page.getByTestId('pdf-region-layer-1');
@@ -437,6 +508,20 @@ try {
   await button('丢弃草稿').click();
   await draft.waitFor({ state: 'hidden' });
   await pdfTool(page, '阅读设置');
+  await snap('settings-mobile');
+  const rotation = title('顺时针旋转 90°');
+  await ensureHit(rotation);
+  for (const degrees of [90, 180, 270, 0]) {
+    await rotation.click();
+    await page.waitForFunction(degrees => {
+      const current = document.querySelector('[data-pdf-tool="rotate"]');
+      const paper = document.querySelector('[data-pdf-page="1"]');
+      return current?.textContent.endsWith('当前 ' + degrees + '°') &&
+        Number(paper?.querySelector('.anx-pdf-text-layer')?.dataset.mainRotation ?? 0) === degrees &&
+        (paper.clientWidth > paper.clientHeight) === (degrees % 180 === 90);
+    }, degrees);
+  }
+  console.log('PASS mobile PDF settings rotate the paper and text layer in sync through all four orientations');
   await button('重排本页文字').click();
   await ensureHit(button('返回原页'));
   await button('返回原页').click();
@@ -445,8 +530,22 @@ try {
   await page.setViewportSize({ width: 1360, height: 820 });
   await delay(220);
   await checkWidthEdges(2);
-  await pdfTool(page, '切换适宽/适页');
+  await pdfTool(page, '适页');
   await stationary('fit page');
+  await title('恢复原始比例').click();
+  assert.equal(await title('恢复原始比例').textContent(), '100%');
+  await title('放大').click();
+  assert.equal(await title('恢复原始比例').textContent(), '110%');
+  await title('缩小').click();
+  assert.equal(await title('恢复原始比例').textContent(), '100%');
+  await page.keyboard.press('-');
+  assert.equal(await title('恢复原始比例').textContent(), '90%');
+  await page.keyboard.press('=');
+  assert.equal(await title('恢复原始比例').textContent(), '100%');
+  await title('适页').click();
+  await delay(200);
+  assert.equal(await title('适页').getAttribute('aria-pressed'), 'true');
+  assert.equal(await title('适宽').getAttribute('aria-pressed'), 'false');
   await rightArrow.waitFor();
   const arrow = await rightArrow.boundingBox();
   const paper = await page.locator('[data-pdf-slot="1"]').boundingBox();
@@ -469,6 +568,19 @@ try {
   await button('添加书签').click();
   await page.getByText('已添加书签', { exact: true }).waitFor();
   assert.equal(bookmarks.length, 1);
+  await pdfTool(page, '目录与书签');
+  await button('页面缩略图').click();
+  await page.waitForFunction(() => document.querySelector('aside canvas')?.height > 160);
+  await snap('thumbnails');
+  await button('第 2 页').click();
+  await pageNumber(2);
+  await button('书签').click();
+  const mark = page.locator('aside button').filter({ hasText: '第 1 页' });
+  assert.equal(await mark.count(), 1);
+  await snap('bookmarks');
+  await mark.click();
+  await pageNumber(1);
+  await button('关闭 PDF 面板').click();
   await pinPdfToolbar(page);
   await title('更多阅读操作').click();
   const removing = page.waitForResponse(r => r.request().method() === 'DELETE' && r.url().endsWith('/api/notes/mark'));
@@ -516,20 +628,28 @@ try {
     assert.deepEqual(displayed.slice(0, 2), expected);
     console.log('PASS', label, JSON.stringify(displayed));
   };
-  const filter = title('切换护眼/深色滤镜');
+  await pdfTool(page, '阅读设置');
+  const filter = page.locator('[data-pdf-tool="filter"]');
+  const tone = async (label) => {
+    await filter.selectOption({ label });
+    await page.waitForFunction(value => document.querySelector('[data-pdf-tool="filter"]')?.selectedOptions[0].textContent === value, label);
+  };
   for (const [mode, pattern] of [['护眼', /sepia/], ['深色', /invert/], ['随主题', /url/]]) {
-    await filter.click();
-    await page.locator('[data-pdf-tool="filter"][aria-label$="' + mode + '"]').waitFor();
+    await tone(mode);
     assert.match(await canvas.evaluate((el) => getComputedStyle(el).filter), pattern);
   }
+  await button('关闭 PDF 面板').click();
+  await delay(250);
   await paint('paper-day', [[241, 245, 237], [32, 62, 50]]);
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
   await paint('paper-night', [[21, 35, 30], [220, 234, 223]]);
   await checkArrow();
   if (evidence) await page.screenshot({ path: resolve(evidence, 'arrow-night.png') });
-  await filter.click();
-  await page.locator('[data-pdf-tool="filter"][aria-label$="原色"]').waitFor();
+  await pdfTool(page, '阅读设置');
+  await tone('原色');
+  await button('关闭 PDF 面板').click();
+  await delay(250);
   await paint('paper-original', [[255, 255, 255], [0, 0, 0]]);
   await page.emulateMedia({ colorScheme: 'light' });
   // A checkbox backed by a server mutation can have a transient controlled
@@ -551,10 +671,38 @@ try {
   await option('双页从右向左阅读', false);
   await option('双页时封面单独显示', false);
   await button('关闭 PDF 面板').click();
-  const layout = title('切换单页/双页/连续滚动');
-  await layout.click();
+  const layout = async value => {
+    await pdfTool(page, '阅读设置');
+    await page.locator('[data-pdf-tool="layout"]').selectOption(value);
+    await page.waitForFunction(next => document.querySelector('[data-pdf-tool="layout"]')?.value === next, value);
+    await button('关闭 PDF 面板').click();
+  };
+  await layout('double');
   await pageNumber(2);
   await stationary('spread');
+  await breeze.waitFor();
+  const crossing = await page.evaluate(() => {
+    const run = (page, text) => [...document.querySelectorAll('[data-pdf-page="' + page + '"] [data-pdf-offset]')]
+      .find(node => node.textContent.includes(text));
+    const first = run(1, 'External site'), last = run(2, 'Shore breeze.');
+    const range = document.createRange();
+    range.setStart(first.firstChild, 1);
+    range.setEnd(last.firstChild, 5);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    last.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    return getSelection().toString().trim();
+  });
+  await title('选词').click();
+  await selected('External');
+  await title('撤销').click();
+  await selected(crossing);
+  await title('加上段').click();
+  await selected('Internal destination External site first needle near top Shore breeze. Calm sea. Still calm.');
+  await title('撤销').click();
+  await selected(crossing);
+  await title('关闭选文菜单').click();
+  console.log('PASS cross-page native selection, previous paragraph, undo and original range');
   await page.mouse.move(350, 370);
   await page.mouse.wheel(0, 100);
   await delay(200);
@@ -566,10 +714,10 @@ try {
   await leftArrow.click();
   await pageNumber(1);
   await pageNumber(2);
-  await pdfTool(page, '切换适宽/适页');
+  await pdfTool(page, '适宽');
   await delay(220);
   await checkWidthEdges(3);
-  await layout.click();
+  await layout('scroll');
   await delay(350);
   await frame.evaluate((el) => (el.scrollTop = 312));
   await stationary('continuous, scrolled');
@@ -625,8 +773,20 @@ try {
   const handles = page.getByLabel('调整识别选区终点');
   const end = await handles.boundingBox();
   assert(Math.abs(end.x + end.width / 2 - rect.x - rect.width * 3 / 7) < 1);
+  await menu.getByText('识别区域 · 拖动选区边缘调整范围').waitFor();
+  assert.equal(await title('整句').count(), 0);
   await snap('ocr-drag');
-  await page.keyboard.press('Escape');
+  await title('更多').click();
+  assert.deepEqual(await names('更多操作'), ['网页搜索', '摘录卡', '暂存为出处', '标记样式']);
+  await title('更多').click();
+  await ensureHit(handles);
+  await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(rect.x + rect.width * .2, y, { steps: 10 });
+  await page.mouse.up();
+  await menu.getByText('ab', { exact: true }).waitFor();
+  await title('复制').click();
+  assert.equal(await page.evaluate(() => window.fixtureClipboard), 'ab');
   await handles.waitFor({ state: 'hidden' });
   if (engine === 'chromium') {
     const session = await page.context().newCDPSession(page);
@@ -654,6 +814,8 @@ try {
   }
   console.log('PASS OCR hover, click, tap and exact drag' + (engine === 'chromium' ? ', long press and touch scroll' : ''));
   await pdfTool(page, '识别与校正');
+  await button('复制本页文字').click();
+  assert.equal(await page.evaluate(() => window.fixtureClipboard), 'abcdefg');
   const setup = page.getByRole('link', { name: '去配置' });
   await setup.waitFor();
   assert.match(await setup.getAttribute('href'), /section=ocr#rapidocr/);
@@ -670,7 +832,7 @@ try {
   assert.equal(await settings.getByLabel('指定页码').inputValue(), '1,3');
   assert.equal(await settings.getByText(/刷新服务|文字识别设置/).count(), 0);
   assert.deepEqual(ocrWrites, []);
-  console.log('PASS OCR configuration, foreground refresh, server lock, retry, retained range, no jobs started');
+  console.log('PASS OCR full-page copy, configuration, foreground refresh, server lock, retry, retained range, no jobs started');
   assert.deepEqual(errors, []);
 } catch (error) {
   if (page && evidence) await page.screenshot({ path: resolve(evidence, 'failed.png') });

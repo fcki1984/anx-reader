@@ -117,10 +117,9 @@ void main() {
     expect((await http.get(url('search/catalog'))).statusCode, 401);
     final first = await catalog();
     final books = first['books'] as List;
-    expect(books, hasLength(7));
+    expect(books, hasLength(6));
     expect(books.every((b) => !b.containsKey('semantic')), isTrue);
-    expect(books.singleWhere((b) => b['bookKey'] == 'comic')['keywords'],
-        'unsupported');
+    expect(books.any((b) => b['bookKey'] == 'comic'), isFalse);
     expect(
         books.singleWhere((b) => b['bookKey'] == 'old')['keywords'], 'stale');
     expect(books.singleWhere((b) => b['bookKey'] == 'gone')['keywords'],

@@ -88,15 +88,13 @@ try {
   await goto(3);
   await pinPdfToolbar(page);
   await page.locator('[data-pdf-page="1"] canvas').waitFor();
-  assert.equal(await page.getByTitle('切换单页/双页/连续滚动').innerText(), '双页');
-  // At phone widths the filter label collapses to an icon. Confirm the
-  // chosen mode as well as the actual filter on the rendered page.
-  assert.equal(await page.getByTitle('切换护眼/深色滤镜').textContent(), '护眼');
+  await pdfTool(page, '阅读设置');
+  assert.equal(await page.locator('[data-pdf-tool="layout"]').inputValue(), 'double');
+  assert.equal(await page.locator('[data-pdf-tool="filter"]').inputValue(), 'sepia');
   assert.match(
     await page.locator('[data-pdf-page="1"] canvas').evaluate((c) => getComputedStyle(c).filter),
     /sepia\(0\.28\)/,
   );
-  await pdfTool(page, '阅读设置');
   await page.getByText('从右向左', { exact: false }).first().waitFor();
   await snap('pdf');
   await button('关闭 PDF 面板').click();

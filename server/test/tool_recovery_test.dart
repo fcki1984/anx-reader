@@ -148,9 +148,14 @@ void main() {
       expect(summary['tools'], isNull);
       final history =
           summary['input'] ?? summary['messages'] ?? summary['contents'];
+      if (protocol == 'responses') {
+        expect(history, hasLength(2));
+        expect(history.first['content'], 'question');
+        expect(history.last['content'], startsWith('【本轮附加信息】'));
+      }
       final String content = protocol == 'gemini'
           ? history.single['parts'].single['text']
-          : history.single['content'];
+          : (history as List).map((m) => m['content']).join('\n');
       expect(content, startsWith('question'));
       expect(content, contains('仅作参考'));
       expect(content, contains('读者随后主动选择'));
@@ -520,11 +525,10 @@ void main() {
       sent++;
       final payload = jsonDecode(utf8.decode(req.bodyBytes));
       final input = payload['input'] as List;
-      expect(input, hasLength(2));
+      expect(input, hasLength(3));
       expect(input.first['content'], 'fixed-memory');
-      final question = input.last['content'] as String;
-      expect(question, startsWith('fixed-pin\n\ncurrent question'));
-      expect('fresh-evidence'.allMatches(question), hasLength(1));
+      expect(input[1]['content'], 'fixed-pin\n\ncurrent question');
+      expect('fresh-evidence'.allMatches(input.last['content']), hasLength(1));
       expect(payload['tools'], isNull);
       return http.Response(jsonEncode(modelFrame('responses', [])), 200);
     });

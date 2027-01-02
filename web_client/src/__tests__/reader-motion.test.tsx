@@ -2,7 +2,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
-import { threadRows } from '../api/threads';
+import { passageMessages } from '../api/threads';
 import { api, outbox } from '../api/client';
 import { outboxEvent, type Pending } from '../api/readingOutbox';
 import { Notifications, notify } from '../components/Notifications';
@@ -263,30 +263,29 @@ const note = (id: string, replyTo?: string) =>
     updateTimeIso: '2026-01-01T10:00:0' + id + 'Z',
   }) as CloudNote;
 
-it('numbers follow-ups in time order and targets their immediate sibling, with no deeper indentation', () => {
-  const rows = threadRows([
-    note('1'),
-    note('2', '1'),
-    note('3', '2'),
-    note('4', '1'),
-    note('5', '3'),
-    note('6'),
-  ]);
-  expect(rows.map((r) => r.number)).toEqual(['1', '1-1', '1-2', '1-3', '1-4', '2']);
-  expect(rows.map((r) => r.target?.number)).toEqual([
-    undefined,
-    undefined,
-    '1-1',
-    undefined,
-    '1-2',
-    undefined,
-  ]);
-  expect(rows[0].replyCount).toBe(4);
-  expect(rows[4].target?.noteKey).toBe('key-3');
-  expect(threadRows([note('1', 'unknown')])[0].target).toBeUndefined();
+it('uses creation time across old reply links, preserving microseconds and edits', () => {
+  const first = { ...note('6'), createTimeIso: '2026-01-01T10:00:01.000001Z' };
+  const last = { ...note('1', '6'), createTimeIso: '2026-01-01T10:00:01.000002Z' };
+  expect(passageMessages([last, first], 'book', 'anchor')).toEqual([first, last]);
 });
 
-it('links the parent reply, folds only its floor and expands the target of an unfinished reply', async () => {
+it('uses legacy precedences only within the same instant, despite reversed IDs and later edits', () => {
+  const tie = { createTimeIso: '2025-03-02T00:00:00.000001Z' };
+  const question = { ...note('9'), ...tie };
+  const answer = { ...note('2', '9'), ...tie };
+  const followup = { ...note('1', '2'), ...tie };
+  const before = { ...note('8', '9'), createTimeIso: '2025-03-02T00:00:00.000000Z' };
+  const after = { ...note('0'), createTimeIso: '2025-03-02T00:00:00.000002Z' };
+  const input = [after, followup, answer, before, question];
+  const ordered = [before, question, answer, followup, after];
+  expect(passageMessages(input, 'book', 'anchor')).toEqual(ordered);
+  expect(passageMessages(input.reverse(), 'book', 'anchor')).toEqual(ordered);
+  const old = { ...question, createTimeIso: '2025-03-02' };
+  const midnight = { ...answer, createTimeIso: '2025-03-02T00:00:00Z' };
+  expect(passageMessages([midnight, old], 'book', 'anchor')).toEqual([old, midnight]);
+});
+
+it('focuses a legacy message without folding, threading or quoting its parent', async () => {
   const { root, button, target } = mount();
   const client = new QueryClient();
   const done = async () => {};
@@ -300,7 +299,7 @@ it('links the parent reply, folds only its floor and expands the target of an un
             anchorCfi="anchor"
             anchorQuote="选文"
             chapterTitle="第一章"
-            initialReplyTo="2"
+            focusNoteKey="key-2"
             notes={[note('1'), note('2', '1'), note('3', '2'), note('4')]}
             onClose={vi.fn()}
             onJumpToCfi={vi.fn()}
@@ -312,14 +311,11 @@ it('links the parent reply, folds only its floor and expands the target of an un
       ),
     );
     expect(target.querySelector('form')?.textContent).not.toContain('想法内容2');
-    await act(async () => button('回复 1-1').click());
     expect(document.activeElement?.getAttribute('data-thread-note')).toBe('key-2');
-    await act(async () => button('收起 2 条回复').click());
-    expect(target.textContent).not.toContain('想法内容3');
-    expect(target.textContent).toContain('想法内容4');
-    await act(async () => button('回复 AI 伴读 · 1-1').click());
-    expect(document.activeElement?.getAttribute('data-thread-note')).toBe('key-2');
-    expect(target.textContent).toContain('想法内容3');
+    expect(target.querySelector('[data-selected]')?.getAttribute('data-thread-note')).toBe('key-2');
+    expect([...target.querySelectorAll('[data-thread-note]')].map(n => n.getAttribute('data-thread-note')))
+      .toEqual(['key-1', 'key-2', 'key-3', 'key-4']);
+    expect(target.textContent).not.toMatch(/楼|回复|收起|展开/);
   } finally {
     await act(async () => root.unmount());
     client.clear();
@@ -775,7 +771,7 @@ it('keeps thought actions recoverable in the reader when deleting or resolving f
             anchorCfi="anchor"
             anchorQuote="选文"
             chapterTitle="第一章"
-            notes={[record]}
+            notes={[record, note('2')]}
             onClose={vi.fn()}
             onJumpToCfi={vi.fn()}
             onUpdateThought={failed}
@@ -785,7 +781,10 @@ it('keeps thought actions recoverable in the reader when deleting or resolving f
         </QueryClientProvider>,
       ),
     );
-    await act(async () => target.querySelector<HTMLButtonElement>('button[title="删除"]')!.click());
+    expect(target.querySelector('[data-thread-note="key-1"] button[aria-expanded]')).toBeNull();
+    await act(async () => target.querySelector<HTMLButtonElement>('[data-thread-note="key-2"] button[aria-expanded]')!.click());
+    await act(async () => button('删除').click());
+    await act(async () => button('删除').click());
     expect(target.textContent).toContain('未能删除想法');
     await act(async () => button('采用此版').click());
     expect(target.textContent).toContain('未能处理冲突');

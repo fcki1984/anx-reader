@@ -443,9 +443,36 @@ void main() {
     final entries = await logs();
     expect(entries.map((r) => (r['category'], r['status'])),
         [('search', 'error'), ('tool', 'ok'), ('chat', 'ok')]);
+    expect(entries.map((r) => r['trace']).toSet(), hasLength(1));
+    expect(entries.every((r) => r['related'] == true), isTrue);
+    expect(entries.first['operation'], '联网搜索');
+    expect(entries.last['httpStatus'], 200);
     expect(entries.first['httpStatus'], 429);
     expect(entries.first['code'], 'search_429');
     expect(entries.first['message'], contains('限流'));
+  });
+
+  test('DEBUG traces response headers and a failed lookup without upstream bodies', () async {
+    searchStatus = 503;
+    script.add(('search_web', {'query': query}));
+    await call('DELETE', 'admin/logs', {'confirm': true});
+    await call('PATCH', 'admin/logs', {'level': 'DEBUG'});
+    final response = await submit('failed-search-debug');
+    expect(response, contains('event: done'), reason: response);
+    final entries = await logs();
+    expect(entries.map((r) => r['level']), ['DEBUG', 'ERROR', 'INFO']);
+    expect(entries[1]['httpStatus'], 503);
+    final trace = entries.last['trace'];
+    final chain = (await get('admin/logs?trace=$trace'))['entries'] as List;
+    expect(chain.first['operation'], '主模型返回响应头');
+    expect(chain.first['level'], 'DEBUG');
+    expect(chain.last['operation'], 'AI 会话');
+    expect(chain.every((entry) => entry['trace'] == trace), isTrue);
+    expect(chain.every((entry) => entry['durationMs'] >= 0), isTrue);
+    await call('PATCH', 'admin/logs', {'level': 'ERROR'});
+    final errors = (await get('admin/logs?trace=$trace'))['entries'] as List;
+    expect(errors.single['httpStatus'], 503);
+    expect(errors.single['related'], isNull);
   });
 
   test('empty answers keep completed tools on the failed turn and allow retry',
@@ -505,6 +532,7 @@ void main() {
     expect(entries, hasLength(1));
     expect(entries.single['category'], 'chat');
     expect(entries.single['status'], 'error');
+    expect(entries.single['httpStatus'], 503);
     expect(entries.single['code'], 'model_5xx');
     expect(entries.single['message'], contains('暂时不可用'));
   });

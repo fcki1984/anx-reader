@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api, ApiError, authChangeKey, libraryStorageKey } from '../api/client';
 import { draftBranch, forgetChatParts, imageModelIssue, useChatParts } from '../api/chatDraftParts';
-import { aiTabChoice, rememberAiTab } from '../api/sessionChoice';
+import { forgetSessionSettings } from '../api/sessionChoice';
 import { deleteChatDrafts, useChatDraft } from '../api/useChatDraft';
 import { useChatReferences } from '../components/ChatReferences';
 import type { AiChatMessage, CloudServicesConfig } from '../api/types';
@@ -178,19 +178,17 @@ it('library change during a first write does not copy a follow-up or a pin to th
   }
 });
 
-it('a 2.1.12 window reporting its book cannot replace the global choice or reopen a cleared chat', () => {
+it('cleans up only deleted legacy session references', () => {
   const tab = libraryStorageKey('chat.active-tab');
   const legacyBook = JSON.stringify({ id: 'a', bookKey: 'a' });
   cloudState.setItem(libraryStorageKey('chat.last."a"'), 'a');
   cloudState.setItem(tab, legacyBook);
-  expect(aiTabChoice()).toEqual({ id: '', bookKey: '' });
-  rememberAiTab('global');
-  cloudState.setItem(tab, legacyBook);
-  expect(aiTabChoice()).toEqual({ id: 'global', bookKey: '' });
-  rememberAiTab('');
-  cloudState.setItem(tab, legacyBook);
-  expect(aiTabChoice()).toEqual({ id: '', bookKey: '' });
+  forgetSessionSettings(['other']);
+  expect(cloudState.getItem(tab)).toBe(legacyBook);
   expect(cloudState.getItem(libraryStorageKey('chat.last."a"'))).toBe('a');
+  forgetSessionSettings(['a']);
+  expect(cloudState.getItem(tab)).toBeNull();
+  expect(cloudState.getItem(libraryStorageKey('chat.last."a"'))).toBe('');
 });
 
 it('a same-tab delayed reply clears a reopened copy but does not move new text after leaving', async () => {
@@ -326,7 +324,8 @@ it('deletion removes all saved branches, rejects delayed writes and leaves a dif
     const keepPins = libraryStorageKey('localChatPins.keep');
     cloudState.setItem(pins, '["delete-pin"]');
     cloudState.setItem(keepPins, '["keep-pin"]');
-    rememberAiTab('delete');
+    cloudState.setItem(libraryStorageKey('chat.active-tab'), JSON.stringify({ id: 'delete', bookKey: '' }));
+    cloudState.setItem(libraryStorageKey('chat.last.""'), 'delete');
     await app.render('delete');
     await act(async () => {
       app.draft.setDraft('待删除');
@@ -342,7 +341,7 @@ it('deletion removes all saved branches, rejects delayed writes and leaves a dif
     });
     expect(cloudState.getItem(pins)).toBeNull();
     expect(cloudState.getItem(keepPins)).toBe('["keep-pin"]');
-    expect(aiTabChoice()).toEqual({ id: '', bookKey: '' });
+    expect(cloudState.getItem(libraryStorageKey('chat.active-tab'))).toBeNull();
     expect(cloudState.getItem(libraryStorageKey('chat.last.""'))).toBe('');
     expect(app.parts.value).toEqual({});
     await app.render('delete');

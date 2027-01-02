@@ -85,6 +85,13 @@ try {
     assert.equal(await cloud.count(), 1);
     await checkBounds(page);
     await shot('shelf-' + width);
+    const centers = async () => nav.locator('.anx-search, .anx-nav-item').evaluateAll(nodes =>
+      nodes.map(n => Math.round(n.getBoundingClientRect().y)));
+    const home = await centers();
+    await search.click();
+    await page.getByRole('dialog', { name: '全库搜索' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: '全库搜索' }).waitFor({ state: 'detached' });
     const left = (await first.boundingBox()).x;
     await button('向后浏览最近阅读').click();
     await page.waitForFunction(({ n, left }) => Math.abs(document.querySelector(
@@ -102,7 +109,9 @@ try {
     if (width > 600) {
       const center = async el => { const r = await el.boundingBox(); return r.x + r.width / 2; };
       assert(Math.abs(await center(nav) - await center(search)) < 1);
-      assert((await cloud.boundingBox()).y > (await nav.locator('a[href="/settings"]').boundingBox()).y);
+      assert((await cloud.boundingBox()).y < (await search.boundingBox()).y);
+      assert((await search.boundingBox()).y < (await nav.locator('a[href="/"]').boundingBox()).y);
+      assert.deepEqual(await centers(), home);
       assert.equal(await cloud.innerText(), '已连接');
     } else {
       assert.equal(await nav.locator('button.anx-search, [data-reading-alert]').count(), 0);

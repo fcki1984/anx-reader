@@ -3,7 +3,7 @@ import { cloudState } from '../api/cloudState';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { libraryStorageKey } from '../api/client';
-import { showTurnPart, turnParts, type TurnPart } from './turnBlocks';
+import { previewTurnDisclosures, showTurnPart, turnParts, type TurnPart } from './turnBlocks';
 
 type Anchor = { id: string; fraction: number };
 type Place = { anchor: Anchor | null; liveOffset?: number; tailHeight?: number };
@@ -15,7 +15,7 @@ function passageNodes(row: HTMLElement) {
   const nodes: { text: string; node?: Text; part?: TurnPart }[] = [];
   if (!body) return nodes;
   const add = (node: Node) => {
-    const excluded = node.parentElement?.closest('button, textarea, dialog, [aria-hidden=true], [hidden]');
+    const excluded = node.parentElement?.closest('button, textarea, dialog, [aria-hidden=true], [hidden]:not([data-turn-findable]), [data-turn-skip]');
     if (node.nodeValue && (!excluded || !body.contains(excluded)))
       nodes.push({ node: node as Text, text: node.nodeValue });
   };
@@ -80,6 +80,7 @@ function passageRange(row: HTMLElement, keyword: string, start?: number): Passag
 
 // Wide code and table cells scroll independently from the transcript.
 function showPassage({ range, fallback, reset }: Passage) {
+  const restoreFolds = range && previewTurnDisclosures(range.startContainer);
   highlight(range);
   const left = new Map<HTMLElement, number>();
   const rect = range?.getBoundingClientRect?.() ?? fallback?.getBoundingClientRect();
@@ -100,9 +101,10 @@ function showPassage({ range, fallback, reset }: Passage) {
   return {
     rect,
     undo:
-      reset || left.size
+      reset || restoreFolds || left.size
         ? () => {
             reset?.();
+            restoreFolds?.();
             for (const [el, offset] of left) el.scrollLeft = offset;
           }
         : undefined,

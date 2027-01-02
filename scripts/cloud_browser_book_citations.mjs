@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { makePdf } from './cloud_browser_pdf_fixture.mjs';
 import { makeEpub } from './cloud_browser_epub_fixture.mjs';
+import { revealReaderToolbar } from './cloud_browser_reader_tools.mjs';
 
 function fixture(main) {
   return execFileSync(
@@ -108,8 +109,20 @@ export async function checkBookCitations({
         document.querySelector('iframe').contentWindow.reader.view.lastLocation.tocItem?.label === name,
       name,
     );
+    // A TOC heading can sit on the right page of a spread whose left
+    // page still shows the previous chapter. Move inside the chapter, then
+    // verify the reading position again after opening the sidebar reflows it.
+    const before = await page.evaluate(() => document.querySelector('iframe').contentWindow.reader.view.lastLocation.cfi);
+    await revealReaderToolbar(page);
+    await title('下一页 (→)').click();
+    await page.waitForFunction(([name, old]) => {
+      const current = document.querySelector('iframe').contentWindow.reader.view.lastLocation;
+      return current.cfi !== old && current.tocItem?.label === name;
+    }, [name, before]);
+    await revealReaderToolbar(page);
     await title('书内 AI 对话').click();
     await wait(() => ai.isEnabled());
+    await page.locator('[data-reader-toolbar]').getByText(name, { exact: true }).first().waitFor();
   }
   async function send(label, question, target = source) {
     ask(label, target);
@@ -152,7 +165,7 @@ export async function checkBookCitations({
     await selectSource('Beta');
     const before = calls.length;
     await send('other-unindexed', '查另一本书里写到了什么鸟');
-    await page.locator('details[aria-label=工具过程] > summary').filter({ hasText: '书内搜索 · 未建索引' }).waitFor();
+    await page.locator('[aria-label=工具过程]').filter({ hasText: '书内搜索 · 未建索引' }).waitFor();
     assert.equal(await page.getByTestId('inbook-ai-citation-1').count(), 0);
     assert(!calls.slice(before).some((c) => c.model === 'locator'));
     assert.equal(await indexed(source), 0);
@@ -193,13 +206,16 @@ export async function checkBookCitations({
   const dialog = page.getByRole('dialog', { name: '出处预览' });
   await dialog.getByText(/山中鸟鸣/).waitFor();
   const open = dialog.getByRole('button', { name: '打开原书核对' });
+  await open.waitFor();
   console.log('Cross-book snapshot actions', await dialog.locator('button').allTextContents());
-  assert(long.chapterText.startsWith('THIRD_ONLY') && long.chapterText.length === 6000);
+  assert.equal(long.chapterTitle, 'Third');
+  assert.equal(turn.chapterTitle, 'Second');
+  assert(long.chapterText.startsWith('THIRD_ONLY') && long.chapterText.match(/last/g)?.length === 1700);
   assert(turn.chapterText.startsWith('SECOND_ONLY') && !/FIRST_ONLY|THIRD_ONLY/.test(turn.chapterText));
-  assert(turn.chapterText.length < 6000);
+  assert.equal(turn.chapterText.match(/read here/g)?.length, 320);
   assert(modelLong.includes('THIRD_ONLY') && !/FIRST_ONLY|SECOND_ONLY/.test(modelLong));
   assert(modelShort.includes('SECOND_ONLY') && !/FIRST_ONLY|THIRD_ONLY/.test(modelShort));
-  console.log('PASS single XHTML, long chapter capped at 6000, short chapter stops before next fragment');
+  console.log('PASS single XHTML, complete long chapter within the configured budget, short chapter stops before next fragment');
   await open.click();
   const original = dialog.locator('iframe');
   await original.waitFor();

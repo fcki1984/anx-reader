@@ -2,7 +2,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi, afterEach } from 'vitest';
 import { replaceNodes, type DisplayRule } from '../reader/replaceNodes';
-import { threadRows, branchOf } from '../api/threads';
+import { passageMessages } from '../api/threads';
 import { readingOutbox } from '../api/readingOutbox';
 import type { CloudNote } from '../api/types';
 import { TocPanel } from '../pages/ReaderPage';
@@ -44,7 +44,7 @@ it('tracks original UTF-16 boundaries through multiple rules including surrogate
   expect(() => replaceNodes(['old.'], [{ ...rule, regex: true, replacement: '$9' }])).toThrow();
 });
 
-it('keeps children with their floor and selects only descendants on the exact anchor and edition', () => {
+it('keeps legacy messages on the exact book and anchor, without relying on parent IDs', () => {
   const make = (key: string, replyTo?: string) =>
     ({
       thoughtId: key,
@@ -56,18 +56,9 @@ it('keeps children with their floor and selects only descendants on the exact an
       serverSeq: 1,
     }) as CloudNote;
   const rows = [make('a'), make('b'), make('c', 'a'), make('d', 'c'), make('e', 'missing')];
-  expect(threadRows(rows).map((r) => [r.note.noteKey, r.child, r.floor])).toEqual([
-    ['a', false, 1],
-    ['c', true, 1],
-    ['d', true, 1],
-    ['b', false, 2],
-    ['e', false, 3],
-  ]);
-  expect(
-    branchOf('a', [...rows, { ...make('f', 'a'), bookKey: 'b' }, { ...make('g', 'a'), cfi: 'other' }]),
-  ).toEqual({ c: 1, d: 1 });
-  expect(branchOf('c', rows)).toEqual({ d: 1 });
-  expect(threadRows([make('x', 'y'), make('y', 'x')])).toHaveLength(2);
+  expect(passageMessages([...rows, { ...make('f', 'a'), bookKey: 'b' },
+    { ...make('g', 'a'), cfi: 'other' }, { ...make('h'), isDeleted: true }], 'a', 'same')).toEqual(rows);
+  expect(passageMessages([make('x', 'y'), make('y', 'x')], 'a', 'same')).toHaveLength(2);
 });
 
 it('limits undo to the originating live session, then waits for a real delete receipt', async () => {
@@ -75,7 +66,7 @@ it('limits undo to the originating live session, then waits for a real delete re
   const send = vi.fn().mockResolvedValue({ ok: true, noteKey: 'a', seq: 13 });
   const make = () => readingOutbox(() => 'test:notes', send);
   const original = make();
-  const mutation = { kind: 'delete' as const, key: 'a', base: 12, body: { branch: {} } };
+  const mutation = { kind: 'delete' as const, key: 'a', base: 12, original: { isThought: true } as CloudNote };
   const cancel = expect(original.save(mutation)).rejects.toThrow('已取消');
   await vi.advanceTimersByTimeAsync(9999);
   expect(make().pending()).toEqual([]);

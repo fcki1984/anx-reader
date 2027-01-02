@@ -193,27 +193,58 @@ export async function checkConversation({
       point = await hit.boundingBox();
     assert(point.y >= bounds.y && point.y < bounds.y + bounds.height, JSON.stringify({ bounds, point }));
     assert.match(await nav.innerText(), /^5\s*\/\s*14$/);
-    await nav.click();
-    await search.fill('横向命中');
-    assert.equal(await results.locator('mark').innerText(), '横向命中');
-    await search.press('Enter');
-    await paint();
-    const wide = row('a6').locator('pre code');
-    const visibility = await wide.evaluate(node => {
-      const scroller = node.closest('.anx-book-block-scroll') ?? node.parentElement;
-      const rect = scroller.getBoundingClientRect();
-      const range = document.createRange();
-      const at = node.textContent.indexOf('横向命中');
-      range.setStart(node.firstChild, at);
-      range.setEnd(node.firstChild, at + 4);
-      const selected = range.getBoundingClientRect();
-      return { moved: scroller.scrollLeft > 0, visible: selected.left >= rect.left && selected.right <= rect.right };
-    });
-    assert.deepEqual(visibility, { moved: true, visible: true });
-    await button('返回第 5 轮').click();
-    await paint();
-    assert.equal(await wide.evaluate(node => (node.closest('.anx-book-block-scroll') ?? node.parentElement).scrollLeft), 0);
-    assert(Math.abs((await hit.boundingBox()).y - point.y) < 2);
+    const code = row('a6').locator('.anx-chat-code > pre');
+    const setWrap = async (wrapped) => {
+      await page.locator('summary[aria-label="会话菜单"]').click();
+      await page.getByRole('link', { name: 'AI 会话设置', exact: true }).click();
+      const settings = page.getByRole('dialog', { name: '对话所需设置' });
+      const toggle = settings.getByRole('switch', { name: '长行自动换行', exact: true });
+      assert.equal(await toggle.isChecked(), !wrapped);
+      await toggle.setChecked(wrapped);
+      await flush();
+      await button('返回对话').click();
+      await settings.waitFor({ state: 'hidden' });
+      await paint();
+    };
+    const findWide = async (wrapped) => {
+      assert.equal(await code.getAttribute('data-wrap'), String(wrapped));
+      const before = await hit.boundingBox();
+      await nav.click();
+      await search.fill('横向命中');
+      assert.equal(await results.locator('mark').innerText(), '横向命中');
+      await search.press('Enter');
+      await search.waitFor({ state: 'hidden' });
+      await paint();
+      const visibility = await code.evaluate(scroller => {
+        // This fixture uses a plain text code fence, so its original text is
+        // a single node even with syntax highlighting enabled.
+        const text = scroller.querySelector('code').firstChild;
+        const at = text.data.indexOf('横向命中');
+        const range = document.createRange();
+        range.setStart(text, at);
+        range.setEnd(text, at + 4);
+        const selected = range.getBoundingClientRect();
+        const rect = scroller.getBoundingClientRect();
+        const area = scroller.closest('[data-chat-scroll]').getBoundingClientRect();
+        return {
+          overflow: scroller.scrollWidth > scroller.clientWidth + 1,
+          moved: scroller.scrollLeft > 0,
+          visible: selected.left >= rect.left - 1 && selected.right <= rect.right + 1 &&
+            selected.top >= area.top - 1 && selected.bottom <= area.bottom + 1,
+        };
+      });
+      assert.deepEqual(visibility, { overflow: !wrapped, moved: !wrapped, visible: true });
+      await snap('turns-' + where + (wrapped ? '-wrapped' : '-horizontal'));
+      await button('返回第 5 轮').click();
+      await paint();
+      assert.equal(await code.evaluate(node => node.scrollLeft), 0);
+      assert(Math.abs((await hit.boundingBox()).y - before.y) < 2);
+    };
+    await findWide(true);
+    await setWrap(false);
+    await findWide(false);
+    await setWrap(true);
+    console.log('PASS', where, 'wrapped hit visible, unwrapped hit scrolled horizontally, both returned to turn 5');
     await number(2);
     assert(Math.abs(await top('q2')) <= 2);
     await snap('turns-' + where + '-return');
@@ -362,11 +393,7 @@ export async function checkConversation({
   await page.goto(url + '/read/b');
   await page.locator('[data-pdf-page] canvas').first().waitFor();
   await revealReaderToolbar(page);
-  // At 320px the PDF toolbar may reserve a slot for a sync warning
-  // or reading history and move AI to the book menu.
-  const pdfAi = page.getByTitle('AI 对话', { exact: true });
-  if (!await pdfAi.isVisible()) await button('更多阅读操作').click();
-  await pdfAi.click();
+  await page.getByTitle('书内 AI 对话', { exact: true }).click();
   await page.getByLabel('本书对话').selectOption('b1');
   await row('q14').waitFor();
   await checkGeometry('pdf');

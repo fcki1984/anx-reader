@@ -95,11 +95,14 @@ export async function checkBookSessions({
   const renamed = (await read('ai/sessions')).sessions.find((s) => s.id === original.id);
   assert(renamed.pinned);
   assert.deepEqual(renamed.customTags, ['观察', '灯光']);
+  await action(active, '关闭更多').click();
   await action(dialog, '置顶').first().click();
   assert.equal(await dialog.locator('[data-chat-session]').count(), 1);
   await action(dialog, '最近').click();
   const file = page.waitForEvent('download');
-  await action(active, '导出当前分支').click();
+  await action(active, '管理会话 航海记录').click();
+  await action(active, '复制与导出').click();
+  await action(active, '导出 Markdown').click();
   const download = await file;
   const markdown = await readFile(await download.path(), 'utf8');
   assert.equal(download.suggestedFilename(), '航海记录.md');
@@ -107,17 +110,18 @@ export async function checkBookSessions({
   assert(
     !markdown.includes('灯塔在哪') && !markdown.includes('base64') && !markdown.includes('原会话留在这里'),
   );
+  await action(active, '关闭更多').click();
   await action(row(extra), '另一场讨论').click();
   await wait(async () => (await picker.inputValue()) === extra);
   assert.equal(await input.inputValue(), '');
   await input.fill('另一个话题里的草稿');
   await manage.click();
   await action(row(extra), '管理会话 另一场讨论').click();
-  page.once('dialog', (confirmation) => confirmation.dismiss());
   await action(row(extra), '删除').click();
+  await action(row(extra), '取消').click();
   assert((await read('ai/sessions')).sessions.some((s) => s.id === extra));
-  page.once('dialog', (confirmation) => confirmation.accept());
   await action(row(extra), '删除').click();
+  await action(row(extra), '删除会话').click();
   await dialog.waitFor({ state: 'detached' });
   assert.equal(await picker.inputValue(), '');
   assert.equal(await input.inputValue(), '');
@@ -131,6 +135,17 @@ export async function checkBookSessions({
   console.log(
     'PASS PDF search by title, chapter, text and tags, pin, rename, export, cancel and confirm deletion; only this book, no draft loss',
   );
+  await page.getByRole('status').filter({ hasText: '会话已删除' }).getByRole('button', { name: '撤销' }).click();
+  await wait(async () => (await read('ai/sessions')).sessions.some(
+    (item) => item.bookKey === key && item.title === '另一场讨论' && item.id !== extra));
+  const recovered = (await read('ai/sessions')).sessions.filter(
+    (item) => item.bookKey === key && item.title === '另一场讨论');
+  assert.equal(recovered.length, 1);
+  assert.notEqual(recovered[0].id, extra);
+  assert.equal(recovered[0].messages.at(-1).content, '海岬旁。');
+  assert.equal(await picker.inputValue(), original.id);
+  assert.equal(await input.inputValue(), '原会话留在这里');
+  console.log('PASS undo restores exactly the deleted transcript under a fresh identity, current draft unchanged');
   await open(epubKey);
   await page.waitForFunction(
     () => document.querySelector('iframe')?.contentWindow.reader?.view?.lastLocation?.cfi,

@@ -503,7 +503,7 @@ try {
   await passwordInput.press('Enter');
   const nav = page.getByRole('navigation', { name: '主导航' });
   await nav.waitFor();
-  await nav.getByRole('link', { name: 'AI 对话', exact: true }).click();
+  await nav.getByRole('link', { name: 'AI 会话', exact: true }).click();
   const input = page.getByTestId('ai-chat-input');
   const stopButton = page.getByRole('button', { name: '停止', exact: true });
   const browserSend = async (name) => {

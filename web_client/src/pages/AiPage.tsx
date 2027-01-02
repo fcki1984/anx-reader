@@ -45,7 +45,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Sparkles, X } from 'lucide-react';
 import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ApiError, libraryStorageKey } from '../api/client';
-import { aiTabChoice, globalChat, rememberAiTab } from '../api/sessionChoice';
 import { selectionPayload, selectionPreview, sourceCitation, withSelections } from '../api/selectionSource';
 import { originalLocation } from '../api/readingOrigin';
 import { branchSummary, modelContext } from '../api/context';
@@ -111,14 +110,12 @@ function Conversation() {
     }));
   }, [setSearchParams, location.state, routeParams]);
   // The main navigation can revisit /ai without remounting this page.
-  // An explicit empty session denotes a new draft, including a book the
-  // reader chose for this entry. Neither it nor a deep link changes /ai.
+  // /ai never resumes a previous visit. Only an explicit route selects
+  // a session, a particular answer, or a book for an unsent question.
   const explicitSession = searchParams.get('session');
   const sourceId = searchParams.get('message');
   const sourceBranch = searchParams.get('answer') || sourceId;
-  const restoring = useMemo(() => explicitSession === null ? aiTabChoice().id : '',
-    [location.key, explicitSession]);
-  const activeSessionId = explicitSession ?? restoring;
+  const activeSessionId = explicitSession ?? '';
   const draftBook = explicitSession === '' ? searchParams.get('book') ?? '' : '';
   const openingTurn = intent?.action === 'accepted' ? intent.params.get('session') ?? undefined : undefined;
   const awaitingRoute = !activeSessionId && navigating && !!openingTurn;
@@ -188,8 +185,8 @@ function Conversation() {
   const bookMap = useMemo(() => new Map<string, CloudBook>(books.map((b) => [b.bookKey, b])), [books]);
   const sessions = sessionsQuery.data?.sessions ?? [];
   const activeSession = useMemo(
-    () => sessions.find(s => s.id === activeSessionId && (!restoring || globalChat(s))) ?? null,
-    [sessions, activeSessionId, restoring],
+    () => sessions.find(s => s.id === activeSessionId) ?? null,
+    [sessions, activeSessionId],
   );
   // Keep the viewed historical leaf after a notification's one-time
   // scroll. Reconnecting or opening the cited book can unmount this editor.
@@ -200,7 +197,7 @@ function Conversation() {
   // A notification or another browser's choice can precede the list update.
   const [checkedEntry, setCheckedEntry] = useState(location.key);
   const rechecking = checkedEntry !== location.key && !!activeSessionId &&
-    (!!restoring || !!sourceId || missingAnswer || (!activeSession && !streaming));
+    (!!sourceId || missingAnswer || (!activeSession && !streaming));
   useEffect(() => {
     if (!rechecking) return;
     let active = true;
@@ -247,22 +244,6 @@ function Conversation() {
       setOptions((prev) => ({ ...prev, otherBooks: undefined }));
   }, [scope, options.otherBooks]);
 
-  // The chosen thread and the unsubmitted new-chat draft coexist. Do not
-  // open the latter while awaiting history, even if it already contains text.
-  useEffect(() => {
-    if (!restoring || rechecking) return;
-    if (!sessionsQuery.data || sessionsQuery.isFetching || sessionsQuery.isError) return;
-    if (!activeSession && aiTabChoice().id === restoring) rememberAiTab('');
-    changeEntry({ ...Object.fromEntries(searchParams), session: activeSession?.id ?? '' });
-  }, [
-    restoring,
-    rechecking,
-    searchParams,
-    activeSession,
-    sessionsQuery.data,
-    sessionsQuery.isFetching,
-    sessionsQuery.isError,
-  ]);
   useEffect(() => {
     if (
       !activeSessionId &&
@@ -283,7 +264,7 @@ function Conversation() {
     booksQuery.isFetching,
     booksQuery.isError,
   ]);
-  const unavailable = awaitingRoute || !!restoring || rechecking || missingAnswer || (!!sourceId && sessionsQuery.isError) ||
+  const unavailable = awaitingRoute || rechecking || missingAnswer || (!!sourceId && sessionsQuery.isError) ||
     (!!activeSessionId && !activeSession) ||
     (!!draftBook && !bookMap.has(draftBook));
   const associatedBook = bookMap.get(selectedBookKey);
@@ -421,8 +402,7 @@ function Conversation() {
 
   const selectSession = (s: AiSession, target?: ChatTarget) => {
     setShowSessions(false);
-    if (globalChat(s)) rememberAiTab(s.id);
-    if (s.id === activeSessionId && !restoring) {
+    if (s.id === activeSessionId) {
       if (target) changeEntry(chatParams(s, target), 'select');
       return;
     }
@@ -790,7 +770,6 @@ function Conversation() {
               setNotice('已使用此分支的后台摘要，历史原文已保留。');
             }
             if (!resend) setOptions((prev) => ({ ...prev, otherBooks: undefined }));
-            if (!selectedBookKey && !resend && !activeSession?.archived) rememberAiTab(sid);
             if (activeSessionId !== sid) {
               changeEntry({ session: sid }, 'accepted');
             }
@@ -932,7 +911,7 @@ function Conversation() {
               <X size={18} />
             </button>
             <Sparkles size={19} style={{ color: 'var(--anx-primary)' }} />
-            AI 对话
+            AI 会话
           </div>
           <button
             type="button"
@@ -945,12 +924,16 @@ function Conversation() {
             }}
           >
             <Plus size={14} />
-            新对话
+            新会话
           </button>
         </div>
 
         <ChatSessionList
           history={sessionsQuery}
+          config={configQuery.data}
+          tip={tip}
+          pinnedLabels={refs.saved.map((r) => r.label)}
+          onArchiveActive={(id) => { if (id === lastSessionId.current) startNewSession(); }}
           books={books}
           activeSessionId={activeSessionId}
           busy={turnBusy || compressing || role.pending || upsertSessionMut.isPending}
@@ -995,10 +978,10 @@ function Conversation() {
             <MessagesSquare size={18} aria-hidden="true" />会话列表
           </button>
           <strong
-            title={activeSession?.customTitle || activeSession?.title || '新对话'}
+            title={activeSession?.customTitle || activeSession?.title || '新会话'}
             className="anx-chat-title truncate text-center"
           >
-            {activeSession?.customTitle || activeSession?.title || '新对话'}
+            {activeSession?.customTitle || activeSession?.title || '新会话'}
           </strong>
           <TurnNavigator scroll={scroll} messages={displayedMessages} summary={branchSummary(activeSession, displayedMessages)} />
           <ChatFontButtons display={display} />
@@ -1109,7 +1092,7 @@ function Conversation() {
                 >
                   <Sparkles size={24} />
                 </div>
-                <h2 className="font-semibold text-[19px]">AI 对话</h2>
+                <h2 className="font-semibold text-[19px]">今天想聊什么？</h2>
                 <p className="mt-1.5 text-[13.5px] opacity-70">直接提问，或选择一本书继续讨论。</p>
               </div>
             ) : (
@@ -1117,6 +1100,7 @@ function Conversation() {
                 {displayedMessages.map((m, index) =>
                   m.id === 'streaming' ? (
                     <ChatBubble
+                      display={display.values}
                       key={JSON.stringify([activeSessionId, m.id])}
                       generating={streaming || !!background.live}
                       message={m}
@@ -1124,11 +1108,9 @@ function Conversation() {
                     />
                   ) : (
                     <ChatBubble
+                      display={display.values}
                       key={JSON.stringify([activeSessionId, view.rowKey(m.id)])}
                       message={m}
-                      after={background.after.get(m.id)}
-                      messages={displayedMessages}
-                      jump={scroll.jump}
                       imagePreview={attachment.preview(activeSessionId, m.id)}
                       versions={branches.picker(m)}
                       retryable={view.retry === m.id}
@@ -1254,7 +1236,7 @@ function Conversation() {
               'data-testid': 'ai-chat-input',
               value: draft,
               onChange: setDraft,
-              disabled: !!restoring || activeSession?.readOnly,
+              disabled: activeSession?.readOnly,
               placeholder: activeSession?.readOnly
                 ? '此会话有未完成的记录或无法识别的分支，请在原设备核对。'
                 : '输入你的阅读问题…',

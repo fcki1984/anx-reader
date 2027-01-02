@@ -63,7 +63,7 @@ export function TurnActions({
   const retryable = canEdit && last && retryQuestion === message.id;
   return (
     <>
-      {message.content && (
+      {canEdit && message.content && (
         <button
           type="button"
           className="flex min-h-8 items-center gap-1"

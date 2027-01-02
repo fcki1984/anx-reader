@@ -165,6 +165,7 @@ void main() {
       'usageMetadata': {
         'promptTokenCount': 20,
         'candidatesTokenCount': 2,
+        'totalTokenCount': 22,
         'cachedContentTokenCount': 16
       }
     });
@@ -172,6 +173,7 @@ void main() {
     expect(u.totals, {
       'inputTokens': 80,
       'outputTokens': 8,
+      'totalTokens': 88,
       'cacheReadTokens': 64,
       'requestCount': 4,
       'firstInputTokens': 20,
@@ -184,25 +186,29 @@ void main() {
           'request': 1,
           'inputTokens': 20,
           'cacheReadTokens': 16,
-          'outputTokens': 2
+          'outputTokens': 2,
+          'totalTokens': 22
         },
         {
           'request': 2,
           'inputTokens': 20,
           'cacheReadTokens': 16,
-          'outputTokens': 2
+          'outputTokens': 2,
+          'totalTokens': 22
         },
         {
           'request': 3,
           'inputTokens': 20,
           'cacheReadTokens': 16,
-          'outputTokens': 2
+          'outputTokens': 2,
+          'totalTokens': 22
         },
         {
           'request': 4,
           'inputTokens': 20,
           'cacheReadTokens': 16,
-          'outputTokens': 2
+          'outputTokens': 2,
+          'totalTokens': 22
         },
       ],
     });
@@ -221,25 +227,29 @@ void main() {
           'request': 1,
           'inputTokens': 20,
           'cacheReadTokens': 16,
-          'outputTokens': 2
+          'outputTokens': 2,
+          'totalTokens': 22
         },
         {
           'request': 2,
           'inputTokens': 20,
           'cacheReadTokens': 16,
-          'outputTokens': 2
+          'outputTokens': 2,
+          'totalTokens': 22
         },
         {
           'request': 3,
           'inputTokens': 20,
           'cacheReadTokens': 16,
-          'outputTokens': 2
+          'outputTokens': 2,
+          'totalTokens': 22
         },
         {
           'request': 4,
           'inputTokens': 20,
           'cacheReadTokens': 16,
-          'outputTokens': 2
+          'outputTokens': 2,
+          'totalTokens': 22
         },
         {'request': 5, 'inputTokens': 10},
       ],

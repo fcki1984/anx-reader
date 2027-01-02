@@ -197,7 +197,7 @@ try {
   // Check that each new tab needs only its own JS and can recover in place.
   for (const [chunk, href, title, ready] of [
     ['NotesPage', '/notes', '笔记', page.getByPlaceholder('搜索摘录、想法、书名或章节…')],
-    ['AiPage', '/ai', 'AI 对话', page.getByTestId('ai-chat-input')],
+    ['AiPage', '/ai', 'AI 会话', page.getByTestId('ai-chat-input')],
     ['SettingsPage', '/settings', '设置', page.locator('nav[aria-label="设置分类"]')],
   ]) {
     const scripts = new Set();

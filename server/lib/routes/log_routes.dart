@@ -28,9 +28,24 @@ class LogRoutes {
           return jsonError(401, 'unauthorized', '请重新登录。');
         }
         if (req.method == 'PATCH') {
-          if (body.length != 1 || body['enabled'] is! bool)
-            throw const FormatException();
-          logs.setEnabled(body['enabled'] as bool);
+          if (body.length == 1 && body['enabled'] is bool) {
+            // A browser still running the previous bundle can only toggle.
+            logs.configure(
+                level: body['enabled'] ? LogLevel.info : LogLevel.off);
+          } else {
+            if (body.isEmpty ||
+                body.keys.any((key) => key != 'level' && key != 'capacityMb') ||
+                (body.containsKey('capacityMb') &&
+                    body['capacityMb'] is! int)) {
+              throw const FormatException();
+            }
+            final level = LogLevel.values
+                .where((l) => l.label == body['level'])
+                .firstOrNull;
+            if (body.containsKey('level') && level == null)
+              throw const FormatException();
+            logs.configure(level: level, capacity: body['capacityMb'] as int?);
+          }
         } else {
           if (body.length != 1 || body['confirm'] != true) {
             return jsonError(400, 'confirmation_required', '请先确认清空日志。');
@@ -39,6 +54,8 @@ class LogRoutes {
         }
       }
       return jsonOk(logs.snapshot(
+          since: req.method == 'GET' ? req.url.queryParameters['since'] : null,
+          trace: req.method == 'GET' ? req.url.queryParameters['trace'] : null,
           before:
               req.method == 'GET' ? req.url.queryParameters['before'] : null));
     } on LogChanged {

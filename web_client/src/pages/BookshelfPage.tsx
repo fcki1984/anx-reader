@@ -9,7 +9,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowLeft,
-  ArrowRight,
+  Plus,
   Folder,
   FolderPlus,
   LayoutGrid,
@@ -19,17 +19,21 @@ import {
   SlidersHorizontal,
   Tag,
   Trash2,
-  Upload,
+  LibraryBig,
   X,
 } from 'lucide-react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { rememberShelf, shelfPosition } from '../reader/readerReturn';
 import { notify } from '../components/Notifications';
 import { useShelfImport } from '../components/ShelfImport';
 import { TrashActions, type TrashSelection } from '../components/TrashActions';
 import { api } from '../api/client';
 import type { CloudBook, CloudGroup } from '../api/types';
-import { coverWidth } from '../components/ShelfAppearance';
+import { coverWidth, RecentCountSetting } from '../components/ShelfAppearance';
+import { CabinetTabs, SeriesCard, ViewSwitcher } from '../components/CabinetNavigation';
+import { BookCabinets, CabinetEdit, CabinetMembers, type CabinetEditor, type MembersDraft } from '../components/CabinetDialogs';
+import { saveCabinets, useCabinets, type CabinetSeries, type CabinetLibrary } from '../api/cabinets';
+import { cabinetPosition, cabinetView, modePatch, recentCount, shelfMode, type ShelfMode } from '../utils/cabinets';
 import { RecentBooks } from '../components/RecentBooks';
 import { BookCard, FolderCover } from '../components/BookCard';
 import {
@@ -81,6 +85,7 @@ export function BookshelfPage() {
   const navigate = useNavigate(),
     client = useQueryClient();
   const { key, state } = useLocation();
+  const navigation = useNavigationType();
   const [saved] = useState(() => shelfPosition(key));
   const pendingReturn = useRef(saved);
   const shelf = useRef<HTMLDivElement>(null);
@@ -100,11 +105,19 @@ export function BookshelfPage() {
     [more, setMore] = useState(saved?.more ?? false);
 
   const [orderDraft, setOrderDraft] = useState<{
-    folder: CloudGroup;
     books: CloudBook[];
     view: ShelfView;
     manual: boolean;
-  }>();
+  } & ({ folder: CloudGroup; save?: undefined } | {
+    folder: CabinetSeries; save: (keys: string[]) => Promise<unknown>;
+  })>();
+  const [view, setView] = useState<ShelfMode | undefined>(saved?.mode);
+  const [paths, setPaths] = useState<Partial<Record<ShelfView, string>>>(() =>
+    saved?.cabinetPath !== undefined ? { [shelfHome(saved.format)]: saved.cabinetPath } : {});
+  const [cabinetEditor, setCabinetEditor] = useState<CabinetEditor>();
+  const [memberDraft, setMemberDraft] = useState<MembersDraft>();
+  const [filing, setFiling] = useState<CloudBook[]>();
+  const [recentSettings, setRecentSettings] = useState(false);
   const [manageTags, setManageTags] = useState(false);
   const [detail, setDetail] = useState<CloudBook | null>(null),
     [editor, setEditor] = useState<Taxon | null>(null);
@@ -128,9 +141,24 @@ export function BookshelfPage() {
   useEffect(() => {
     if (prefs.checked || prefs.failed) setCategory((current) => current ?? home);
   }, [home, prefs.checked, prefs.failed]);
+  const mode = view ?? shelfMode(prefs.values);
+  const cabinetMode = !trash && mode === 'cabinet';
+  const positionKey = cabinetPosition(format);
+  const requestedPath = cabinetMode ? paths[format] ?? String(prefs.values[positionKey] ?? '') : '';
+  const cabinetQuery = useCabinets(cabinetMode);
   const sort = String(prefs.values.sortField ?? 'lastReadTime'),
     asc = prefs.values.sortOrder === 'ascending',
-    list = prefs.values.bookshelfListView === true;
+    list = trash ? prefs.values.bookshelfListView === true : mode === 'list';
+  // Mirror the initial cloud location once. Another tab may update the
+  // memberships, but must not move this tab while somebody is browsing.
+  useEffect(() => {
+    if (!prefs.checked) return;
+    setView(current => current ?? shelfMode(prefs.values));
+    setPaths(current => current.book !== undefined && current.comic !== undefined ? current : {
+      book: current.book ?? String(prefs.values.webShelfBookCabinet ?? ''),
+      comic: current.comic ?? String(prefs.values.webShelfComicCabinet ?? ''),
+    });
+  }, [prefs.checked, prefs.values]);
   const savePrefs = (patch: Record<string, unknown>) =>
     void prefs.save(patch).catch(() => notify('未能保存书架偏好，请检查连接。'));
   const allTags = tagsQuery.data?.tags ?? [];
@@ -140,18 +168,25 @@ export function BookshelfPage() {
     [books, format, sort, asc]);
   const { visible: groups, unassigned } = useMemo(() =>
     shelfFolders(groupsQuery.data?.groups ?? [], books, format), [groupsQuery.data, books, format]);
-  const folder = groups.find((g) => g.groupKey === group);
+  const location = useMemo(() => cabinetView(cabinetMode ? cabinetQuery.data : undefined, format, requestedPath, sorted),
+    [cabinetMode, cabinetQuery.data, format, requestedPath, sorted]);
+  const { cabinets, cabinet, series, unfiled } = location;
+  const cabinetRevision = cabinetQuery.data?.revision ?? 0;
+  const folder = cabinetMode ? undefined : groups.find((g) => g.groupKey === group);
   const active = folder?.groupKey ?? '';
   useEffect(() => {
     if (group && !folder && groupsQuery.isSuccess && !groupsQuery.isFetching && booksQuery.isSuccess && !booksQuery.isFetching) setGroup('');
   }, [group, folder, groupsQuery.isSuccess, groupsQuery.isFetching, booksQuery.isSuccess, booksQuery.isFetching]);
+  const cabinetLabel = cabinet ? cabinet.name + (series ? ' / ' + series.name : '') : undefined;
   const imports = useShelfImport(
     format,
     active || root,
-    folder?.name ?? '根目录',
+    cabinetLabel ?? folder?.name ?? '根目录',
     books,
-    busy || trash || (!!group && !folder) || groupsQuery.isError || groupsQuery.isLoading || booksQuery.isLoading || booksQuery.isError,
+    busy || trash || (!!group && !folder) || groupsQuery.isError || groupsQuery.isLoading || booksQuery.isLoading || booksQuery.isError ||
+      (cabinetMode && !cabinetQuery.isSuccess),
     folder?.createTimeIso,
+    cabinet ? location.path : undefined,
   );
   const chosen = tags.filter((k) => k === 'none' || allTags.some((t) => t.tagKey === k));
   const filtered = !!(status || chosen.length || query.trim());
@@ -166,27 +201,34 @@ export function BookshelfPage() {
     }
     return byFolder;
   }, [sorted]);
-  const defaultOrder = members.get(active) ?? empty;
-  const manual = folder ? folderKeys(folder, format, defaultOrder) : [];
+  const folded = !active && !trash && !filtered && !selection;
+  const cabinetRoot = !!cabinet && !series && folded;
+  const defaultOrder = cabinetMode
+    ? cabinetRoot ? location.bySeries.get('') ?? empty : location.members
+    : active ? members.get(active) ?? empty : sorted;
+  const manual = folder ? folderKeys(folder, format, defaultOrder) : series?.order ?? [];
   const shelfOrder = manual.length ? orderedBooks(defaultOrder, sort, asc, manual) : defaultOrder;
-  const shown = (active ? shelfOrder : sorted).filter(
+  const shown = shelfOrder.filter(
     (b) =>
       (!status || (status === '缺原件' ? !b.hasFile : shelfStatus(b) === status)) &&
       hasTags(b, chosen, live) &&
       (b.title + ' ' + b.author).toLowerCase().includes(query.trim().toLowerCase()),
   );
-  const folded = !active && !trash && !filtered && !selection;
-  const cells = folded ? shelfCells(shown, groups) : shown;
+  const cells = cabinetMode ? (cabinetRoot ? [...cabinet!.series, ...shown] : shown)
+    : folded ? shelfCells(shown, groups) : shown;
   const selected = new Set(selection?.map((b) => b.bookKey));
   const allSelected = shown.length > 0 && shown.every((b) => selected.has(b.bookKey));
+  const recentLimit = recentCount(prefs.values.webShelfRecentCount);
   const recent = useMemo(() => {
-    if (trash) return [];
+    if (trash || recentLimit === 0) return [];
     const candidates = sorted.filter((book) =>
       readable(book) && lastReadTime(book) !== null && shelfStatus(book) === '在读');
-    return sort === 'lastReadTime' && !asc ? candidates : orderedBooks(candidates, 'lastReadTime', false);
-  }, [sorted, sort, asc, trash]);
+    const ordered = sort === 'lastReadTime' && !asc ? candidates : orderedBooks(candidates, 'lastReadTime', false);
+    return recentLimit === undefined ? ordered : ordered.slice(0, recentLimit);
+  }, [sorted, sort, asc, trash, recentLimit]);
   const waiting =
-    booksQuery.isLoading || groupsQuery.isLoading || tagsQuery.isLoading || (!prefs.ready && !prefs.failed);
+    booksQuery.isLoading || groupsQuery.isLoading || tagsQuery.isLoading || (!prefs.ready && !prefs.failed)
+    || (cabinetMode && cabinetQuery.isLoading);
   useLayoutEffect(() => {
     const saved = pendingReturn.current;
     const container = shelf.current;
@@ -207,13 +249,26 @@ export function BookshelfPage() {
   // query and parent scroll position stay in the library-scoped return cache.
   useLayoutEffect(() => {
     if (lastLocation.current === key) return;
+    const previous = lastLocation.current;
     lastLocation.current = key;
+    if (navigation === 'POP' && cabinetMode && shelf.current) rememberPosition('', previous);
     const position =
       shelfPosition(key) ??
       (typeof state?.shelfFolder === 'string' ? shelfPosition(state.shelfFolder) : undefined);
-    if (!position) return;
+    if (!position) {
+      // After a full reload the in-memory parent slot is gone. A browser
+      // back gesture out of a series can still resolve its actual cabinet.
+      if (navigation === 'POP' && series && cabinet)
+        showCabinet(cabinet.id);
+      return;
+    }
     setGroup(position.group);
     setCategory(shelfHome(position.format));
+    if (position.mode) setView(position.mode);
+    if (position.cabinetPath !== undefined) {
+      setPaths(current => ({ ...current, [shelfHome(position.format)]: position.cabinetPath }));
+      savePrefs({ [cabinetPosition(shelfHome(position.format))]: position.cabinetPath || null });
+    }
     setQuery(position.query);
     setTags(position.tags);
     setStatus(position.status);
@@ -226,6 +281,7 @@ export function BookshelfPage() {
       shelfHome(position.format),
       position.query,
       position.tags,
+      position.mode === 'cabinet' ? position.cabinetPath ?? '' : '',
     ]);
     setTrash(false);
     setSelection(null);
@@ -237,7 +293,7 @@ export function BookshelfPage() {
       shelf.current.scrollTop = pendingScroll.current;
       pendingScroll.current = null;
     }
-  }, [group, waiting]);
+  }, [group, requestedPath, waiting]);
   function enterFolder(next: CloudGroup) {
     if (active) {
       pendingScroll.current = 0;
@@ -247,6 +303,7 @@ export function BookshelfPage() {
     }
     rootScroll.current = shelf.current?.scrollTop ?? 0;
     rememberShelf(key, {
+      mode,
       status,
       format,
       query,
@@ -258,6 +315,7 @@ export function BookshelfPage() {
       bookKey: '',
     });
     const shelfFolder = rememberShelf(key + '.folder', {
+      mode,
       status: '',
       format,
       query: '',
@@ -273,6 +331,7 @@ export function BookshelfPage() {
   }
   function leaveFolder() {
     rememberShelf(key, {
+      mode,
       status,
       format,
       query,
@@ -284,13 +343,13 @@ export function BookshelfPage() {
       scrollTop: shelf.current?.scrollTop ?? 0,
       bookKey: '',
     });
-    if (state?.shelfFolder) navigate(-1);
+    if (state?.shelfFolder && shelfPosition(state.shelfFolder)?.group) navigate(-1);
     else {
       pendingScroll.current = rootScroll.current;
       setGroup('');
     }
   }
-  const filterKey = JSON.stringify([trash, group, status, format, query, tags]);
+  const filterKey = JSON.stringify([trash, group, status, format, query, tags, requestedPath]);
   const lastFilter = useRef(filterKey);
   useEffect(() => {
     if (filterKey === lastFilter.current) return;
@@ -308,7 +367,7 @@ export function BookshelfPage() {
     setSelection(null);
   }
   function refresh() {
-    for (const key of ['books', 'book', 'groups', 'tags', 'notes', 'statistics'])
+    for (const key of ['books', 'book', 'groups', 'tags', 'notes', 'statistics', 'cabinets'])
       void client.invalidateQueries({ queryKey: [key] });
   }
   function done(msg: string) {
@@ -329,24 +388,104 @@ export function BookshelfPage() {
       refresh();
     }
   }
-  useSearchShortcut(() => {
+  function openSearch() {
     if (trash) {
       filterInput.current?.focus();
       filterInput.current?.select();
     } else setLibraryOpen(true);
-  });
-  function rememberPosition(bookKey = '') {
+  }
+  useSearchShortcut(openSearch);
+  useEffect(() => {
+    window.addEventListener('anx:open-shelf-search', openSearch);
+    return () => window.removeEventListener('anx:open-shelf-search', openSearch);
+  }, [trash]);
+  function rememberPosition(bookKey = '', slot = key) {
     const container = shelf.current!;
     const card = bookKey ? Array.from(container.querySelectorAll<HTMLElement>('[data-book]'))
       .find((el) => el.dataset.book === bookKey)
       ?.getBoundingClientRect() : undefined;
-    return rememberShelf(key, {
-      status, format, query, group, tags, more, limit,
+    return rememberShelf(slot, {
+      status, format, query, group, tags, more, limit, mode,
+      cabinetPath: cabinetMode ? location.path : undefined,
       scrollTop: container.scrollTop,
       rootScroll: rootScroll.current,
       bookKey,
       top: card && card.bottom > 0 && card.top < innerHeight ? card.top : undefined,
     });
+  }
+  function changeView(next: ShelfMode) {
+    clear();
+    setGroup('');
+    setLimit(72);
+    setView(next);
+    savePrefs(modePatch(next));
+  }
+  function showCabinet(path: string) {
+    clear();
+    setPaths(current => ({ ...current, [format]: path }));
+    savePrefs({ [positionKey]: path || null });
+    if (shelf.current) shelf.current.scrollTop = 0;
+  }
+  function enterSeries(item: CabinetSeries) {
+    if (!cabinet) return;
+    const path = cabinet.id + '/' + item.id;
+    rootScroll.current = shelf.current?.scrollTop ?? 0;
+    rememberPosition();
+    const shelfFolder = rememberShelf(key + '.series', {
+      mode: 'cabinet', cabinetPath: path, format, group: '', tags: [], status: '',
+      query: '', more: false, limit: 72, scrollTop: 0, rootScroll: rootScroll.current, bookKey: '',
+    });
+    navigate('/', { state: { shelfFolder } });
+  }
+  function leaveSeries() {
+    if (!cabinet) return;
+    // A hard reload retains the router key, but not the in-document return map.
+    const entered = state?.shelfFolder && shelfPosition(state.shelfFolder);
+    if (entered?.cabinetPath === location.path && entered.format === format) {
+      rememberPosition();
+      navigate(-1);
+    } else showCabinet(cabinet.id);
+  }
+  function chooseMembers() {
+    if (cabinet) setMemberDraft({ cabinet, series, books: sorted, revision: cabinetRevision });
+  }
+  function editedCabinet(next: CabinetLibrary & { created?: string }) {
+    const editor = cabinetEditor!;
+    setCabinetEditor(undefined);
+    if (editor.action === 'remove') {
+      showCabinet(editor.series ? editor.cabinet.id : '');
+      notify(editor.series ? '丛书已解散，书籍已放回本柜。' : '已移除书柜，原书已保留。');
+    } else if (editor.action === 'rename') {
+      notify('已保存名称。');
+    } else if (next.created) {
+      const current = next.cabinets.find(c => c.id === (editor.action === 'createCabinet' ? next.created : editor.cabinet.id));
+      if (!current) return;
+      const folder = current.series.find(f => f.id === next.created);
+      if (folder) enterSeries(folder);
+      else showCabinet(current.id);
+      if (!('books' in editor) || !editor.books?.length)
+        setMemberDraft({ cabinet: current, series: folder, books: sorted, revision: next.revision });
+      else notify('已移入「' + (folder ?? current).name + '」。');
+    }
+  }
+  function orderSeries(keys: string[]) {
+    return saveCabinets(client, cabinetRevision, {
+      action: 'orderSeries', cabinetId: cabinet!.id, seriesId: series!.id, books: keys,
+    });
+  }
+  function seriesCard(item: CabinetSeries) {
+    const items = location.bySeries.get(item.id) ?? [];
+    const preview = item.order.length ? orderedBooks(items, sort, asc, item.order) : items;
+    return <SeriesCard key={item.id} folder={item} books={preview} display={prefs.values} dragType={dragType}
+      open={() => enterSeries(item)} onMove={bookKey => {
+        if (!cabinet || busy || !shown.some(b => b.bookKey === bookKey)) return;
+        void run(async () => {
+          await saveCabinets(client, cabinetRevision, {
+            action: 'place', changes: [{ cabinetId: cabinet.id, bookKey, seriesId: item.id }],
+          });
+          return '已移入「' + item.name + '」。';
+        });
+      }} />;
   }
   function open(b: CloudBook) {
     if (selection) {
@@ -398,16 +537,26 @@ export function BookshelfPage() {
     });
   }
   function reorder(from: string, to: string) {
-    if (!folder || !from || from === to) return;
+    if ((!folder && !series) || !from || from === to) return;
     const keys = shown.map((b) => b.bookKey),
       a = keys.indexOf(from),
       b = keys.indexOf(to);
     if (a < 0 || b < 0) return;
     keys.splice(a, 1);
     keys.splice(b, 0, from);
-    order(folder, reorderSlots(shelfOrder, keys));
+    const sequence = reorderSlots(shelfOrder, keys);
+    if (folder) order(folder, sequence);
+    else void run(async () => {
+      await orderSeries(sequence);
+      return '已保存丛书顺序。';
+    });
   }
   function dropFolder(target: EventTarget) {
+    if (cabinetMode) {
+      const id = target instanceof Element ? target.closest<HTMLElement>('[data-series]')?.dataset.series : undefined;
+      const to = cabinet?.series.find(s => s.id === id);
+      return cabinet && to ? { cabinetPath: cabinet.id + '/' + to.id, groupKey: root, name: cabinet.name + ' / ' + to.name } : undefined;
+    }
     const key = target instanceof Element ? target.closest<HTMLElement>('[data-folder]')?.dataset.folder : null;
     return key && folded ? groups.find((g) => g.groupKey === key) : folder;
   }
@@ -465,7 +614,7 @@ export function BookshelfPage() {
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
-          if (!trash) setDrag(dropFolder(e.target)?.name ?? '根目录');
+          if (!trash) setDrag(dropFolder(e.target)?.name ?? cabinetLabel ?? '根目录');
         }
       }}
       onDragLeave={() => setDrag('')}
@@ -523,6 +672,11 @@ export function BookshelfPage() {
       </header>
       {trash && <p className="mb-3 text-sm">回收站保留 30 天。过期或确认永久删除后，无法再从这里恢复。永久删除不会立即释放存储空间。</p>}
       <PreferenceConflicts group="shelf" fields={prefs.conflicts} />
+      {prefs.failed && !prefs.ready && (
+        <button type="button" className={pill + ' mb-3'} onClick={() => void prefs.refresh()}>
+          书架偏好未能加载，点击重试
+        </button>
+      )}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className={pill + ' min-w-0 flex-[1_1_18rem] focus-within:outline-2 focus-within:outline-[var(--anx-primary)]' + (libraryOpen ? ' invisible' : '')}>
           <Search size={16} className="shrink-0" />
@@ -542,18 +696,6 @@ export function BookshelfPage() {
               }}
             />
           )}
-          {!trash && !narrow && (
-            <button
-              type="button"
-              data-testid="global-search-btn"
-              aria-keyshortcuts="Control+k Meta+k"
-              title="在全库查找 (Ctrl+K)"
-              className="flex shrink-0 items-center gap-1 py-2 text-[var(--anx-primary)]"
-              onClick={() => setLibraryOpen(true)}
-            >
-              在全库查找 <ArrowRight size={15} />
-            </button>
-          )}
         </div>
         <button
           className={choice(more || !!status || !!chosen.length)}
@@ -563,14 +705,20 @@ export function BookshelfPage() {
           <SlidersHorizontal size={16} />
           {trash ? '筛选与排序' : '书架管理'}
         </button>
-        <button
-          className={pill}
-          title={list ? '切换网格' : '切换列表'}
-          onClick={() => savePrefs({ bookshelfListView: !list })}
-        >
-          {list ? <LayoutGrid size={16} /> : <List size={16} />}
-        </button>
+        {trash ? (
+          <button className={pill} title={list ? '切换网格' : '切换列表'}
+            onClick={() => savePrefs({ bookshelfListView: !list })}>
+            {list ? <LayoutGrid size={16} /> : <List size={16} />}
+          </button>
+        ) : (
+          <ViewSwitcher mode={mode} change={changeView} disabled={busy || !prefs.ready ||
+            prefs.conflicts.some(k => k === 'webShelfCabinetMode' || k === 'bookshelfListView')} />
+        )}
       </div>
+      {cabinetMode && cabinetQuery.data && (
+        <CabinetTabs cabinets={cabinets} current={cabinet?.id ?? (unfiled ? 'unfiled' : '')}
+          change={showCabinet} create={() => setCabinetEditor({ action: 'createCabinet', view: format, revision: cabinetRevision })} />
+      )}
       <div className="mb-3 flex flex-wrap items-center gap-2 empty:hidden">
         {trash && !selection && (
           <button className={pill + ' ml-auto'} onClick={() => setSelection([])}>
@@ -654,9 +802,11 @@ export function BookshelfPage() {
           {!trash && (
             <>
               <div className="flex flex-wrap gap-2 border-t border-[var(--anx-outline-variant)] pt-3">
-                <button className={pill} onClick={() => setEditor({ kind: 'groups' })}>
-                  <FolderPlus size={16} /> 新建文件夹
-                </button>
+                {!cabinetMode && (
+                  <button className={pill} onClick={() => setEditor({ kind: 'groups' })}>
+                    <FolderPlus size={16} /> 新建文件夹
+                  </button>
+                )}
                 <button className={pill} onClick={() => setManageTags(true)}>
                   <Tag size={15} /> 管理标签
                 </button>
@@ -671,7 +821,7 @@ export function BookshelfPage() {
                 </button>
                 {imports.results}
               </div>
-              {(groups.length > 0 || unassigned.length > 0) && booksQuery.isSuccess && (
+              {!cabinetMode && (groups.length > 0 || unassigned.length > 0) && booksQuery.isSuccess && (
                 <details>
                   <summary className="cursor-pointer py-2">管理文件夹（含空文件夹）</summary>
                   <div className="max-h-60 overflow-y-auto">
@@ -723,15 +873,18 @@ export function BookshelfPage() {
           <span>已选 {selection.length} 本</span>
           {!trash && (
             <>
+              <button type="button" className={primary} disabled={busy || !selection.length} onClick={() => setFiling(selection)}>
+                <LibraryBig size={16}/> 放入书柜
+              </button>
               <select
                 aria-label="批量整理"
                 value={target}
                 onChange={(e) => setTarget(e.target.value)}
                 className={pill + ' max-w-full'}
               >
-                <option value="">移动或加标签</option>
-                <option value={root}>移到根目录</option>
-                {groups.map((g) => (
+                <option value="">{cabinetMode ? '加标签' : '移动或加标签'}</option>
+                {!cabinetMode && <option value={root}>移到根目录</option>}
+                {!cabinetMode && groups.map((g) => (
                   <option key={g.groupKey} value={g.groupKey}>
                     移到 {g.name}
                   </option>
@@ -806,20 +959,63 @@ export function BookshelfPage() {
         </div>
       )}
       {!trash && imports.panel}
-      {(booksQuery.isError || groupsQuery.isError || tagsQuery.isError) && (
+      {(booksQuery.isError || groupsQuery.isError || tagsQuery.isError || (cabinetMode && cabinetQuery.isError)) && (
         <button className={pill} onClick={refresh}>
           书架未能完整加载，点击重试
         </button>
       )}
-      {!waiting && folded && recent.length > 0 && (
-        <RecentBooks key={format} books={recent} view={format} display={prefs.values} onRead={open} />
+      {!waiting && folded && !cabinet && !unfiled && recent.length > 0 && (
+        <RecentBooks key={format + '-' + recentLimit} books={recent} view={format} display={prefs.values}
+          onRead={open} onSettings={() => setRecentSettings(true)} />
+      )}
+      {cabinetMode && cabinetQuery.data && !waiting && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 max-w-full items-center gap-2">
+            {series && cabinet && (
+              <button className={pill + ' max-w-[48%]'} onClick={leaveSeries}>
+                <ArrowLeft size={16} className="shrink-0"/> <span className="truncate">{cabinet.name}</span>
+              </button>
+            )}
+            <h2 className="min-w-0 truncate text-base font-semibold" title={series?.name ?? cabinet?.name}>
+              {series?.name ?? cabinet?.name ?? (unfiled ? '未分柜' : '全部' + shelfViews[format])}
+            </h2>
+            <small className="shrink-0 opacity-75">{filtered ? shown.length : location.members.length} 本</small>
+          </div>
+          {cabinet && !selection && (
+            <div className="flex flex-wrap items-center gap-1">
+              <button className={pill} disabled={busy || booksQuery.isError} onClick={chooseMembers}><Plus size={15}/> 选书</button>
+              {!series ? (
+                <button className={pill} disabled={busy} onClick={() =>
+                  setCabinetEditor({ action: 'createSeries', revision: cabinetRevision, cabinet })}>
+                  <FolderPlus size={15}/> 建文件夹
+                </button>
+              ) : (
+                <button className={pill} disabled={busy || !shelfOrder.length} onClick={() =>
+                  setOrderDraft({ folder: series, books: shelfOrder, view: format, manual: !!manual.length, save: orderSeries })}>
+                  手动排序
+                </button>
+              )}
+              <button className="p-3" disabled={busy} aria-label={series ? '重命名文件夹' : '重命名书柜'}
+                title={series ? '重命名文件夹' : '重命名书柜'} onClick={() =>
+                  setCabinetEditor({ action: 'rename', revision: cabinetRevision, cabinet, series })}><Pencil size={16}/></button>
+              <button className="p-3" disabled={busy} aria-label={series ? '解散文件夹' : '移除书柜'}
+                title={series ? '解散文件夹' : '移除书柜'} onClick={() =>
+                  setCabinetEditor({ action: 'remove', revision: cabinetRevision, cabinet, series })}><Trash2 size={16}/></button>
+            </div>
+          )}
+        </div>
       )}
       {waiting ? (
         <p>正在读取书架…</p>
-      ) : !cells.length && !booksQuery.isError ? (
+      ) : cabinetMode && !cabinetQuery.data ? null : !cells.length && !booksQuery.isError ? (
         <div className="anx-panel p-8 text-center">
           {filtered || active
             ? '没有符合条件的书。'
+            : cabinet
+              ? <div className="space-y-3"><p>这里还没有书</p>
+                  <button className={pill} onClick={chooseMembers}>从书架选书</button>
+                </div>
+            : unfiled && sorted.length ? '每本书都已放进书柜'
             : trash
               ? '回收站为空'
               : format === 'comic'
@@ -828,7 +1024,7 @@ export function BookshelfPage() {
         </div>
       ) : (
         <div
-          className={list ? 'space-y-2' : 'grid gap-3 sm:gap-4'}
+          className={list ? 'space-y-2' : 'grid auto-rows-fr gap-3 sm:gap-4'}
           style={
             list
               ? undefined
@@ -838,6 +1034,7 @@ export function BookshelfPage() {
           {cells.slice(0, limit).map((b, i) => 'bookKey' in b ? (
             <div
               key={b.bookKey}
+              className={list ? undefined : 'flex min-w-0 flex-col'}
               onDragOver={(e) => {
                 if (!trash && !busy && !selection && e.dataTransfer.types.includes(dragType))
                   e.preventDefault();
@@ -846,18 +1043,27 @@ export function BookshelfPage() {
                 const from = e.dataTransfer.getData(dragType);
                 if (trash || busy || selection || !from || from === b.bookKey) return;
                 e.preventDefault();
-                if (folder) return reorder(from, b.bookKey);
+                if (folder || series) return reorder(from, b.bookKey);
                 const source = shown.find((item) => item.bookKey === from);
-                if (source) setEditor({ kind: 'groups', books: [source, b] });
+                if (!source) return;
+                if (cabinetMode) {
+                  if (cabinet && cabinetRoot) setCabinetEditor({ action: 'createSeries', revision: cabinetRevision,
+                    cabinet, books: [from, b.bookKey] });
+                  return;
+                }
+                setEditor({ kind: 'groups', books: [source, b] });
               }}
             >
               <BookCard
                 display={prefs.values}
                 list={list}
+                canDrag={!cabinetMode || cabinetRoot || !!series}
                 book={b}
                 selected={selection ? selected.has(b.bookKey) : undefined}
                 path={
-                  !active && (filtered || !!selection || trash)
+                  cabinetMode ? cabinet && !series && !cabinetRoot
+                    ? cabinet.series.find(f => f.id === cabinet.places[b.bookKey])?.name : undefined
+                  : !active && (filtered || !!selection || trash)
                     ? groups.find((g) => g.groupKey === b.groupKey)?.name
                     : undefined
                 }
@@ -867,7 +1073,7 @@ export function BookshelfPage() {
                 onDelete={(b) => setTrashAction({ books: [b], action: 'expire' })}
                 onRestore={(b) => setTrashAction({ books: [b], action: 'restore' })}
               />
-              {folder && !selection && shown.length > 1 && (
+              {(folder || series) && !selection && shown.length > 1 && (
                 <div className="flex justify-center gap-3">
                   <button
                     className="p-2.5 disabled:opacity-30"
@@ -888,13 +1094,28 @@ export function BookshelfPage() {
                 </div>
               )}
             </div>
-          ) : folderCard(b))}
+          ) : 'groupKey' in b ? folderCard(b) : seriesCard(b))}
         </div>
       )}
       {cells.length > limit && (
         <button className={pill + ' mt-4 w-full'} onClick={() => setLimit(limit + 72)}>
           显示更多（还有 {cells.length - limit} 项）
         </button>
+      )}
+      {cabinetEditor && <CabinetEdit editor={cabinetEditor} close={() => setCabinetEditor(undefined)} done={editedCabinet}/>}
+      {memberDraft && <CabinetMembers draft={memberDraft} close={() => setMemberDraft(undefined)} />}
+      {filing && <BookCabinets books={filing} close={() => setFiling(undefined)}
+        done={() => { setFiling(undefined); setSelection(null); }}/>}
+      {recentSettings && (
+        <ShelfDialog title="设置最近阅读数量" close={() => setRecentSettings(false)}>
+          <form onSubmit={event => { event.preventDefault(); if (!prefs.saving) setRecentSettings(false); }}>
+            <RecentCountSetting prefs={prefs} />
+            {prefs.failed && <p role="alert">书架外观未同步，请检查网络或核对冲突。</p>}
+            <div className="mt-4 flex justify-end">
+              <button type="submit" className={primary} disabled={prefs.saving}>完成</button>
+            </div>
+          </form>
+        </ShelfDialog>
       )}
       <GlobalSearchModal
         open={libraryOpen && !trash}

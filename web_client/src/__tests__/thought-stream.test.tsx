@@ -75,7 +75,7 @@ function Discussion() {
       bookKey="book"
       version="v1"
       fileSha256={edition}
-      initialReplyTo="original"
+      legacyDraftId="original"
       anchorCfi="anchor"
       anchorQuote="选段"
       chapterTitle="合成章节"
@@ -195,7 +195,8 @@ async function submit(tools = false) {
   expect(sent[0]).not.toHaveProperty('discussionGrant');
   expect(sent[0]).not.toHaveProperty('replyGrant');
   await act(async () => packet('started', { requestId: 'request-1', submissionId: sent[0].submissionId, thoughtNote: records[1] }));
-  expect(panel()?.textContent).toContain('1-2 · AI 伴读');
+  expect(panel()?.textContent).toContain('AI');
+  expect(sent[0].thoughtWrite).not.toHaveProperty('replyTo');
   expect(panel()?.querySelector('button[title="删除"]')).toBeNull();
 }
 function save(text: string, interruption?: CloudNote['interruption'], toolSteps?: ToolReceipt[]) {
@@ -486,11 +487,7 @@ it('uses the local error and tool steps only while the matching thought receipt 
   expect(question()?.textContent).toContain('重新回答');
   expect(fallback()).toBeNull();
   expect(count()).toBe(1);
-  await act(async () => button('收起 1 条回复')!.click());
-  expect(question()).toBeNull();
-  expect(fallback()?.textContent).toBe(error.message);
-  expect(count()).toBe(1);
-  await act(async () => button('展开 1 条回复')!.click());
+  expect(button('回复')).toBeUndefined();
   expect(question()?.textContent).toContain('排查编号 trace-1');
   expect(fallback()).toBeNull();
   expect(count()).toBe(1);

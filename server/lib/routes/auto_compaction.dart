@@ -4,12 +4,14 @@ part of 'ai_routes.dart';
 extension _CloudMaintenance on AiAndServicesRoutes {
   void _background(Future<void> Function() work) {
     late final Future<void> pending;
+    final watch = Stopwatch()..start();
     pending = Future<void>.sync(work).catchError((Object error) {
       // Maintenance cannot retract an answer that has already been saved.
       if (!_closing &&
           error is! ConversationConflict &&
           error is! ServicesChanged) {
-        logs?.record(LogCategory.model, durationMs: 0, code: 'failed');
+        logs?.record(LogCategory.model, operation: LogOperation.maintenance,
+            durationMs: watch.elapsedMilliseconds, code: 'failed');
       }
     }).whenComplete(() => _maintenance.remove(pending));
     _maintenance.add(pending);
@@ -37,7 +39,7 @@ extension _CloudMaintenance on AiAndServicesRoutes {
       code = AiFailure.upstream('model', e).code;
       rethrow;
     } finally {
-      logs?.record(LogCategory.model,
+      logs?.record(LogCategory.model, operation: LogOperation.compact,
           durationMs: timer.elapsedMilliseconds,
           code: code,
           cancelled: stop.isCompleted);

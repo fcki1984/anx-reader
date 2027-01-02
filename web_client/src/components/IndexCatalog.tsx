@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { Catalog, IndexBook, IndexKind, IndexState } from '../api/indexCatalog';
 import type { SemanticModelStatus } from '../api/types';
+import { inShelf } from '../utils/shelf';
 import { PdfIndexReview } from './PdfIndexReview';
 
 const labels: Record<IndexState, string> = {
@@ -143,7 +144,8 @@ interface Props {
 }
 
 export function IndexCatalog({ data, model, busy, update, clear }: Props) {
-  const { books } = data;
+  // The catalog can also come from an older cloud server.
+  const books = useMemo(() => data.books.filter((book) => inShelf(book, 'book')), [data.books]);
   const [filter, setFilter] = useState<Filter>('pending');
   const [search, setSearch] = useState('');
   const [picked, setPicked] = useState<Map<string, string>>(new Map());
@@ -164,7 +166,7 @@ export function IndexCatalog({ data, model, busy, update, clear }: Props) {
   );
   const visible = useMemo(() => {
     const term = search.trim().toLowerCase();
-    return books.filter((b) => matches(b, filter) && (b.title + ' ' + b.author).toLowerCase().includes(term));
+    return books.filter((b) => matches(b, filter) && (b.title + ' ' + b.author + ' ' + b.format).toLowerCase().includes(term));
   }, [books, filter, search]);
   const names = useMemo(() => {
     const identity = (b: IndexBook) => JSON.stringify([b.title, b.author, b.format]);
@@ -181,6 +183,10 @@ export function IndexCatalog({ data, model, busy, update, clear }: Props) {
       ]),
     );
   }, [books]);
+  const tasks = data.tasks.flatMap((task) => {
+    const failures = task.failures.filter((item) => names.has(item.bookKey));
+    return task.failures.length && !failures.length ? [] : [{ ...task, failures }];
+  });
   const allows = (b: IndexBook, kind: IndexKind) =>
     (kind === 'keywords' || modelReady) &&
     canUpdate(b, kind) &&
@@ -208,6 +214,7 @@ export function IndexCatalog({ data, model, busy, update, clear }: Props) {
         {kinds.map((kind) => (
           <strong key={kind}>{summary(books, kind)}</strong>
         ))}
+        <span>待处理 {books.filter((book) => matches(book, 'pending')).length} 本</span>
         {!!missing && <span>另有 {missing} 本缺原件</span>}
         {!!pages && <span>PDF 待核对 {pages} 页</span>}
       </div>
@@ -241,7 +248,7 @@ export function IndexCatalog({ data, model, busy, update, clear }: Props) {
           onChange={(e) => changeFilter((e.target.value || 'pending') as Filter)}
         >
           <option value="">更多状态</option>
-          {more.map((id) => (
+          {more.filter((id) => id !== 'unsupported' || keywordOnly.length > 0 || unsupported.length > 0).map((id) => (
             <option key={id} value={id}>
               {labels[id]}
             </option>
@@ -250,8 +257,8 @@ export function IndexCatalog({ data, model, busy, update, clear }: Props) {
       </div>
       <input
         type="search"
-        aria-label="按书名或作者筛选索引"
-        placeholder="筛选书名或作者"
+        aria-label="按书名、作者或格式筛选索引"
+        placeholder="筛选书名、作者或格式"
         className="w-full min-w-0 rounded-lg border p-2"
         value={search}
         onChange={(e) => {
@@ -437,7 +444,7 @@ export function IndexCatalog({ data, model, busy, update, clear }: Props) {
           )}
         </div>
       )}
-      {data.tasks.map((task) => (
+      {tasks.map((task) => (
         <details key={task.kind} className="text-xs leading-relaxed">
           <summary className="cursor-pointer py-1">
             {task.kind === 'keywords' ? '关键词' : '语义'}任务记录 · {task.failures.length} 本需核对 ·{' '}

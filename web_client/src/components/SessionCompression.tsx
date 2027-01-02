@@ -18,7 +18,7 @@ import {
   type CompressionDecision,
   type CompressionModel,
 } from '../api/compaction';
-import { canCompress, compressionRoute, compressionSize, firstRequestInput } from '../api/compactionView';
+import { canCompress, compressionRoute, compressionSize } from '../api/compactionView';
 import {
   branchSummary,
   clearBranchSummary,
@@ -26,40 +26,9 @@ import {
   summaryBoundary,
   visibleMessages,
 } from '../api/context';
-import type { AiChatMessage, AiSession } from '../api/types';
+import type { AiSession } from '../api/types';
 import { CompressionGuide, RecalledTurns } from './CompressionSettings';
-import { CompressionFacts, manualCompressionNotice } from './CompressionFacts';
-
-function CompressionReport({
-  report,
-  messages,
-  jump,
-}: Pick<ReturnType<typeof compressionStatus>, 'report'> & {
-  messages: AiChatMessage[];
-  jump?: (id: string) => void;
-}) {
-  if (!report) return null;
-  const { reason, applied } = report;
-  const when = reason === 'cold' ? '闲置后续聊时' : reason === 'before' ? '提问前' : '回答结束后';
-  return (
-    <div aria-live="polite">
-      <CompressionFacts report={report} messages={messages} jump={jump} expanded />
-      {!report.decisions?.length && (
-        <>
-          {applied && <p>本轮已使用{applied === 'cold' ? '闲置后续聊时' : '提问前'}生成的摘要。</p>}
-          {report.failed ? (
-            <p>{when}未能完成压缩，原文和此前的摘要仍保留。</p>
-          ) : (
-            reason && reason !== applied && report.checkpoint && <p>{when}已生成自动摘要。</p>
-          )}
-          {report.partial && (report.checkpoint || applied) && (
-            <p>本次仅压缩了部分早期对话，其余内容仍保留原文。</p>
-          )}
-        </>
-      )}
-    </div>
-  );
-}
+import { manualCompressionNotice } from './manualCompressionNotice';
 
 type Props = {
   session: AiSession;
@@ -131,7 +100,6 @@ function Panel({
   const checkpoint = preparedSummary(session, tip);
   const paused = compressionPaused(session.id);
   const status = compressionStatus(session, tip);
-  const previous = firstRequestInput(messages.at(-1)?.usage);
   const goTo =
     jump &&
     ((id: string) => {
@@ -250,7 +218,6 @@ function Panel({
         )}
         <p>
           当前分支{boundary >= 0 && <>原文约 {originalSize} tokens，采用摘要后</>}文本约 {currentSize} tokens
-          {previous ? '，上轮首次请求输入 ' + previous + ' tokens' : ''}
         </p>
         {checkpoint && <p>若采用待用摘要，分支文本约 {compressionSize(messages, checkpoint)} tokens。</p>}
         <p className="text-xs">文本估算不含工具、个人记忆和输出预留，完整请求以实际用量为准。</p>
@@ -269,15 +236,6 @@ function Panel({
                 ? '已启用自动压缩'
                 : '本书库未开启自动压缩'}
         </p>
-        <CompressionReport report={status.report} messages={messages} jump={goTo} />
-        {!status.report && (
-          <CompressionFacts
-            report={messages.at(-1)?.usage?.compaction}
-            messages={messages}
-            jump={goTo}
-            expanded
-          />
-        )}
         <details className="my-1">
           <summary className="cursor-pointer">何时自动压缩</summary>
           <CompressionGuide settings={settings} />

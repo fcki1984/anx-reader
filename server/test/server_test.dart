@@ -1028,6 +1028,7 @@ void main() {
         'model': 'worker',
         'inputTokens': 456,
         'outputTokens': 12,
+        'totalTokens': 468,
         'cacheReadTokens': 32
       }
     ]);
@@ -1447,26 +1448,27 @@ void main() {
     Future<http.Response> edit(Map branch) => http.put(path,
         headers: {...headers, 'x-anx-base-seq': '${root['serverSeq']}'},
         body: jsonEncode({'readerNote': 'edited', 'branch': branch}));
+    // Even an older client sending a branch cannot cascade an edit/delete.
+    expect((await edit(stale)).statusCode, 200);
     expect((await edit(stale)).statusCode, 409);
-    expect(app.db.listNotes(), hasLength(4));
-    expect(
-        (await edit({...stale, nested['noteKey']: nested['serverSeq']}))
-            .statusCode,
-        200);
     expect(app.db.listNotes().map((n) => n.record.readerNote),
-        unorderedEquals(['edited', 'another']));
-    await add('orphan', parent: reply['thoughtId'], status: 409);
+        unorderedEquals(['edited', 'another', 'AI', 'late']));
+    final current = app.db.getNote(root['noteKey'])!;
+    expect(current.record.createTimeIso, root['createTimeIso']);
     final again = await add('again', parent: root['thoughtId']);
-    expect((await http.delete(path, headers: headers)).statusCode, 409);
     expect(
         (await http.delete(path,
-                headers: headers,
+                headers: {...headers, 'x-anx-base-seq': '${current.serverSeq}'},
                 body: jsonEncode({
                   'branch': {again['noteKey']: again['serverSeq']}
                 })))
             .statusCode,
         200);
-    expect(app.db.listNotes().single.record.noteKey, other['noteKey']);
+    await add('orphan', parent: root['thoughtId'], status: 409);
+    for (final n in [other, reply, nested, again]) {
+      expect(app.db.getNote(n['noteKey'])!.toApiJson(), n);
+    }
+    expect(app.db.listNotes(), hasLength(4));
   });
 
   test('lost acknowledgements, stale edits, and delayed progress replay',

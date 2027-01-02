@@ -17,6 +17,7 @@ type Location = {
   destination: string;
   folder: string;
   groupCreatedAt?: string;
+  cabinetPath?: string;
   view: ShelfView;
   repairKey?: string;
   accept?: string;
@@ -141,6 +142,7 @@ class ImportQueue {
       ...file,
       destination,
       repairKey,
+      cabinetPath: record.target.purpose === 'import' ? record.target.cabinetPath : undefined,
       groupCreatedAt: record.target.purpose === 'import' ? record.target.groupCreatedAt : undefined,
       folder: record.folder ?? (repairKey ? '补原件' : destination === 'group:root' ? '根目录' : '原文件夹'),
       view: /\.cbz$/i.test(file.name) ? 'comic' : 'book',
@@ -224,7 +226,8 @@ class ImportQueue {
           row.view === target.view &&
           row.repairKey === target.repairKey &&
           (row.repairKey ||
-            (row.destination === target.destination && row.groupCreatedAt === target.groupCreatedAt)),
+            (row.destination === target.destination && row.groupCreatedAt === target.groupCreatedAt &&
+              row.cabinetPath === target.cabinetPath)),
       );
       if (match) {
         this.prepare(match, file);
@@ -279,7 +282,7 @@ class ImportQueue {
               item.size === row.size &&
               item.destination === row.destination &&
               item.repairKey === row.repairKey &&
-              item.groupCreatedAt === row.groupCreatedAt,
+              item.groupCreatedAt === row.groupCreatedAt && item.cabinetPath === row.cabinetPath,
           );
           if (!saved) continue;
           row.task = saved.task;
@@ -380,7 +383,7 @@ class ImportQueue {
     this.refresh = undefined;
     // A background import shouldn't repeatedly refetch the open reader.
     const refetchType = window.location.pathname.startsWith('/read/') ? 'none' : 'active';
-    for (const key of ['books', 'book', 'notes', 'statistics', 'cloudStorage'])
+    for (const key of ['books', 'book', 'notes', 'statistics', 'cloudStorage', 'cabinets'])
       void this.client.invalidateQueries({ queryKey: [key], refetchType });
   }
 
@@ -430,7 +433,7 @@ class ImportQueue {
         file,
         row.repairKey
           ? { purpose: 'import', repairKey: row.repairKey }
-          : { purpose: 'import', groupKey: row.destination, groupCreatedAt: row.groupCreatedAt },
+          : { purpose: 'import', groupKey: row.destination, groupCreatedAt: row.groupCreatedAt, cabinetPath: row.cabinetPath },
         row.folder,
       );
       if (
@@ -459,7 +462,8 @@ class ImportQueue {
         imported: '已导入',
       }[row.phase];
       const prefix =
-        !row.repairKey && result.groupKey && result.groupKey !== row.destination
+        !row.repairKey && ((result.groupKey && result.groupKey !== row.destination) ||
+          (row.cabinetPath && row.phase !== 'imported'))
           ? row.name + ' · ' + shelfViews[row.view] + ' · 保留原位置 · '
           : location(row);
       const seconds = (ms: number) => (ms / 1000).toFixed(2) + ' 秒';
@@ -504,11 +508,13 @@ class ImportQueue {
       row.folderChanged = e instanceof ApiError && ['group_changed', 'wrong_shelf'].includes(e.code);
       if (row.folderChanged) {
         void this.client.invalidateQueries({ queryKey: ['groups'] });
+        if (row.cabinetPath) void this.client.invalidateQueries({ queryKey: ['cabinets'] });
         void row.task?.discard();
         this.release(row);
       }
       row.reason = row.folderChanged
-        ? '文件夹已变动，请在目标文件夹重新选择文件导入。'
+        ? row.cabinetPath ? '书柜或丛书已变动，请在目标位置重新选择文件导入。'
+          : '文件夹已变动，请在目标文件夹重新选择文件导入。'
         : unconfirmed
           ? '暂时无法确认入库结果。重试时会先核对服务器回执。'
           : this.describe(e);

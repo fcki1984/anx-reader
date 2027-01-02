@@ -265,16 +265,23 @@ try {
   await page.getByLabel('当前时间').check();
   await page.locator('summary').filter({ hasText: '工具 · 2' }).click();
   await input.fill('计算并查询当前时间');
+  // The saved answer can arrive via the session feed before the browser
+  // closes its SSE response. Finish each POST before leaving the page.
+  const streamFinished = () => page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/ai/chat/stream' && response.request().method() === 'POST'
+  ).then(response => response.finished());
+  const inBookStream = streamFinished();
   await page.getByTestId('inbook-ai-send-btn').click();
   await wait(() => hits.length === 2, 30000);
   const tools = page.locator('details[aria-label="工具过程"]');
-  await tools.locator('summary').click();
+  await tools.locator('.anx-step > summary').filter({ hasText: '计算器' }).click();
   assert.match(await tools.innerText(), /752\+159 = 911/);
   assert.match(await tools.innerText(), /当前时间 · 已完成/);
   await snap('inbook-live');
   release();
   const answer = page.locator('[data-chat-answer]').getByText('工具后的公开回答', { exact: true });
   await answer.waitFor();
+  assert.equal(await inBookStream, null);
   const actions = page.locator('summary[aria-label=回答操作]').last();
   const openActions = async () => {
     if (!await actions.evaluate((summary) => summary.parentElement.open)) await actions.press('Enter');
@@ -324,17 +331,18 @@ try {
     await page.locator('summary[aria-label="对话参数"]').click();
   }
   await answer.waitFor();
-  await tools.locator('summary').click();
+  await tools.locator('.anx-step > summary').filter({ hasText: '计算器' }).click();
   assert.match(await tools.innerText(), /752\+159 = 911/);
   assert.equal(hits.length, 2);
-  const usage = page.locator('details[aria-label="模型用量"]');
-  await openActions();
-  await usage.locator('summary').click();
-  assert.match(await usage.innerText(), /输入合计 8 tokens/);
-  assert.match(await usage.innerText(), /输出合计 6 tokens/);
-  assert.match(await usage.innerText(), /缓存命中 4 tokens（50.0%）/);
-  console.log('PASS usage aggregated over the tool turn, including provider-reported cache hit rate');
+  await button('整条回答用量').click();
+  const usage = page.getByRole('group', { name: '整条回答的用量' });
+  assert.deepEqual(await usage.locator('div').allTextContents(), [
+    'input_tokens:8', 'output_tokens:6', 'total_tokens:14', 'cached_tokens:4', 'reasoning_tokens:—',
+  ]);
+  console.log('PASS five aggregate usage fields over both tool requests, including missing reasoning');
   await snap('global-history');
+  await page.keyboard.press('Escape');
+  await usage.waitFor({ state: 'hidden' });
   await openActions();
   await button('存为笔记').click();
   assert.equal(await dialog.getByLabel('摘录').inputValue(), '海上明月');
@@ -348,8 +356,10 @@ try {
   assert.equal(independent.color.toUpperCase(), 'FFEB3B');
   assert.equal(independent.type, 'highlight');
   await page.getByTestId('ai-chat-input').fill('普通追问');
+  const globalStream = streamFinished();
   await page.getByTestId('ai-chat-send-btn').click();
   await page.locator('[data-chat-answer]').getByText('普通追问的回答', { exact: true }).waitFor();
+  assert.equal(await globalStream, null);
   const prompt = JSON.stringify(hits[2].messages);
   assert.doesNotMatch(prompt, /752\+159|call-calc|tool_steps|toolSteps|PRIVATE|tool-step/);
   assert.match(prompt, /工具后的公开回答/);
@@ -389,6 +399,44 @@ try {
   assert.equal((await notes()).find((n) => n.isAiThought)?.readerNote, '公开楼层');
   assert.deepEqual(errors, []);
   console.log('PASS only public answer in @AI event and thought; no external traffic');
+  const beforeSettings = hits.length;
+  const settings = url + 'settings?section=ai&item=display';
+  const switches = [
+    ['默认折叠代码块', true], ['代码语法高亮', false], ['长行自动换行', false],
+    ['折叠中间步骤', true], ['始终展开详细信息', true], ['在用户消息中渲染 Markdown', false],
+    ['在回答消息中渲染 Markdown', false], ['在文件和引用预览中渲染 Markdown', false],
+  ];
+  await page.goto(settings);
+  for (const [name, next] of switches) {
+    const field = page.getByRole('switch', { name });
+    assert.equal(await field.isChecked(), !next);
+    await field.click();
+  }
+  await page.getByRole('slider', { name: '会话字号' }).press('End');
+  await page.evaluate(async () => (await import('/src/api/cloudState.ts')).cloudState.flush());
+  // A fresh incognito context cannot see this tab's storage or JavaScript.
+  const second = await browser.newPage({ viewport: { width: 1040, height: 900 } });
+  try {
+    second.on('request', request => {
+      const current = new URL(request.url());
+      if (current.protocol.startsWith('http') && current.origin !== new URL(url).origin) errors.push('external request');
+    });
+    second.on('pageerror', e => errors.push(e.message));
+    await second.goto(url);
+    await second.locator('input[type=password]').fill(password);
+    await second.locator('form button[type=submit]').click();
+    await second.getByRole('navigation', { name: '主导航' }).waitFor();
+    await second.goto(settings);
+    for (const [name, next] of switches) assert.equal(await second.getByRole('switch', { name }).isChecked(), next);
+    assert.equal(await second.getByRole('slider', { name: '会话字号' }).inputValue(), '24');
+    assert(await second.getByRole('switch', { name: '代码语法高亮' }).isDisabled());
+  } finally {
+    await second.close();
+  }
+  assert.equal(hits.length, beforeSettings);
+  assert.deepEqual(errors, []);
+  console.log('PASS all eight display preferences and 24px text survived sign-in from an independent browser context');
+
 } catch (e) {
   if (page) {
     console.error((await page.locator('body').innerText()).slice(0, 600));

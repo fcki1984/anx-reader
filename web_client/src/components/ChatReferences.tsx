@@ -1,3 +1,6 @@
+import { ChatFormatContext } from './chatFormat';
+import { useChatDisplay } from './ChatDisplay';
+import { ReadingMarkdown } from './ReadingMarkdown';
 import { cloudState } from '../api/cloudState';
 import type { ChatParts, DraftReference as Reference } from '../api/chatDraftParts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -192,11 +195,16 @@ export function useChatReferences(
 type References = ReturnType<typeof useChatReferences>;
 
 function Preview({ item, close }: { item: Reference; close: () => void }) {
+  const { values } = useChatDisplay();
   return (
     <ReferenceDialog title="引用预览" onClose={close}>
       <div className="min-h-0 overflow-auto overscroll-contain [overflow-wrap:anywhere]">
         <strong>{item.label}</strong>
-        <p className="my-2 whitespace-pre-wrap">{item.text}</p>
+        <div className="anx-reference-body" style={{ fontSize: values.font }}>
+          <ChatFormatContext.Provider value={values}>
+            <ReadingMarkdown text={item.text} preview />
+          </ChatFormatContext.Provider>
+        </div>
       </div>
     </ReferenceDialog>
   );

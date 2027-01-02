@@ -7,6 +7,53 @@ import '../db/cloud_database.dart';
 import 'conversation_codec.dart';
 import 'model_transport.dart';
 
+/// Sort one passage, matching web_client/src/api/threads.ts. Some imports
+/// have only a date. Within a tie, emit a message's known predecessors
+/// first. Comparing just pairs of related rows would not be transitive.
+List<T> orderPassageMessages<T>(
+    Iterable<T> messages,
+    ({String key, String time, String type}) Function(T) fields) {
+  final rows = messages.map((message) {
+    final meta = fields(message);
+    // Browser Date.parse reads a bare ISO date as UTC, Dart as server-local.
+    final iso = meta.time.length == 10 ? '${meta.time}T00:00:00Z' : meta.time;
+    return (
+      message: message,
+      key: meta.key,
+      time: DateTime.tryParse(iso)?.microsecondsSinceEpoch ?? 0,
+      type: meta.type,
+    );
+  }).toList()
+    ..sort((a, b) => a.time != b.time
+        ? a.time.compareTo(b.time)
+        : a.key.compareTo(b.key));
+
+  // A repeated legacy ID is ambiguous. Keep both rows and ignore this link.
+  final byId = <(int, String), int?>{};
+  for (final (index, row) in rows.indexed) {
+    final id = NoteTypeCodec.thoughtId(row.type);
+    if (id == null) continue;
+    final key = (row.time, id);
+    byId[key] = byId.containsKey(key) ? null : index;
+  }
+  final seen = <int>{};
+  final ordered = <T>[];
+  for (var start = 0; start < rows.length; start++) {
+    if (seen.contains(start)) continue;
+    final chain = <T>[];
+    int? index = start;
+    // Imported chains may be long, broken or cyclic. Visit each row once.
+    while (index != null && seen.add(index)) {
+      final row = rows[index];
+      chain.add(row.message);
+      final parent = NoteTypeCodec.replyTo(row.type);
+      index = parent == null ? null : byId[(row.time, parent)];
+    }
+    ordered.addAll(chain.reversed);
+  }
+  return ordered;
+}
+
 // A later part can arrive before an earlier one. Count a note as covered only
 // after the final part and every preceding part have actually been returned.
 class _Coverage {
@@ -185,7 +232,7 @@ class NoteLookup {
           'thread': {
             'type': 'string',
             'description':
-                'Return one discussion by a noteKey from this turn. No other filters.'
+                'Return all messages at the same passage in this book, in time order, using a noteKey from this turn. No other filters.'
           },
         'offset': {'type': 'integer', 'minimum': 0},
         'limit': {'type': 'integer', 'minimum': 1},
@@ -322,46 +369,28 @@ class NoteLookup {
       if (scopeKey != null && selected.record.bookKey != scopeKey) {
         throw const ToolInputError('Use the same bookKey as the discussion.');
       }
-      // Book-local CFI and floor IDs can be identical in different books.
+      // Book-local CFIs and message IDs can be identical in different books.
       where.add('book_key=? AND cfi=?');
       args.addAll([selected.record.bookKey, selected.record.cfi]);
     }
 
-    // Only keys, versions and reply identifiers are read beyond this page.
-    final rows = db.db.select('''
-      SELECT note_key,server_seq,type FROM notes WHERE ${where.join(' AND ')}
-      ORDER BY ${thread == null ? 'update_time_iso DESC,note_key DESC' : 'create_time_iso,note_key'}
+    // Legacy reply links can be missing, cyclic or point at a deleted
+    // message. The book and passage locate the whole discussion.
+    final matches = db.db.select('''
+      SELECT note_key,server_seq
+        ${thread == null ? '' : ',type,coalesce(create_time_iso,update_time_iso) AS created'}
+      FROM notes WHERE ${where.join(' AND ')}
+      ${thread == null ? 'ORDER BY update_time_iso DESC,note_key DESC' : ''}
     ''', args);
-    final keys = <String>[];
-    if (thread == null) {
-      keys.addAll(rows.map((r) => r['note_key'] as String));
-    } else {
-      final relations = <String, String?>{};
-      final ids = <String, String>{};
-      for (final row in rows) {
-        final type = row['type'] as String;
-        final id = NoteTypeCodec.thoughtId(type);
-        if (id == null || relations.containsKey(id))
-          throw const ConversationConflict();
-        relations[id] = NoteTypeCodec.replyTo(type);
-        ids[row['note_key'] as String] = id;
-      }
-      String? root(String? id) {
-        final seen = <String>{};
-        while (id != null && relations.containsKey(id) && seen.add(id)) {
-          final next = relations[id];
-          if (next == null) return id;
-          id = next;
-        }
-        return null;
-      }
-
-      final first = root(ids[thread]);
-      if (first == null) throw const ConversationConflict();
-      keys.add(ids.keys.firstWhere((k) => ids[k] == first));
-      keys.addAll(
-          ids.keys.where((k) => ids[k] != first && root(ids[k]) == first));
-    }
+    // Resolve ties before calculating offsets, coverage and the snapshot ID.
+    final rows = thread == null
+        ? matches
+        : orderPassageMessages(matches, (row) => (
+            key: row['note_key'] as String,
+            time: row['created'] as String,
+            type: row['type'] as String,
+          ));
+    final keys = rows.map((row) => row['note_key'] as String).toList();
     // Two library searches can have the same maximum revision and row count
     // when books are hidden or restored. Match the actual ordered snapshot.
     final queryId = sha256

@@ -19,6 +19,7 @@ import '../storage/cover_thumbnails.dart';
 import '../storage/epub_metadata.dart';
 import '../storage/pdf_tools.dart';
 import '../import/book_importer.dart';
+import '../services/shelf_cabinets.dart';
 import 'api_helpers.dart';
 import 'book_trash.dart';
 import 'import_results.dart';
@@ -143,11 +144,6 @@ class LibraryRoutes {
   }) async {
     final timer = Stopwatch()..start();
     var received = 0;
-    Stream<List<int>> timed(Stream<List<int>> source) async* {
-      yield* source;
-      received = timer.elapsedMilliseconds;
-    }
-
     Map<String, String> timing() => {
           'server-timing':
               'receive;dur=$received, process;dur=${timer.elapsedMilliseconds - received}',
@@ -156,6 +152,28 @@ class LibraryRoutes {
     final contentType = req.headers['content-type'] ?? '';
     final group = req.url.queryParameters['groupKey'] ?? 'group:root';
     final expected = req.url.queryParameters['groupCreatedAt'];
+    final cabinetPath = req.url.queryParameters['cabinetPath'];
+    if (cabinetPath != null &&
+        (scanned || group != 'group:root' || req.url.queryParameters.containsKey('repairKey'))) {
+      return jsonError(400, 'invalid_cabinet', 'Invalid import target.');
+    }
+    final cabinets = ShelfCabinets(db);
+    void checkDestination(String name) {
+      if (cabinetPath != null &&
+          cabinets.destination(cabinetPath, CloudDatabase.inferFormat(name)) == null) {
+        throw const ImportTargetChanged.folder();
+      }
+    }
+
+    Stream<List<int>> timed(Stream<List<int>> source, String name) async* {
+      yield* source;
+      received = timer.elapsedMilliseconds;
+      // A folder may disappear while the body is arriving. Detect this
+      // before promoting the temporary file, and recheck at commit.
+      checkDestination(name);
+    }
+
+    int? cabinetRevision;
     final created =
         group == 'group:root' ? null : BookImporter.folderCreatedAt(db, group);
     if (group != 'group:root' &&
@@ -198,10 +216,11 @@ class LibraryRoutes {
                 limit: maxUploadBytes,
                 expected: uploadSize(req.headers['x-anx-file-size'], maxUploadBytes));
       }
+      checkDestination(fileName);
       acceptedName = fileName;
       final result = await _importer.add(
         fileName: fileName,
-        upload: timed(input),
+        upload: timed(input, fileName),
         repairKey: scanned ? null : req.url.queryParameters['repairKey'],
         device: principal.deviceId,
         groupKey: group,
@@ -209,6 +228,9 @@ class LibraryRoutes {
         onCommitted: (previous, book, repaired) {
           if (repairVersion != null && previous?.serverSeq != repairVersion) {
             throw const ImportTargetChanged.book();
+          }
+          if (!repaired) {
+            cabinetRevision = cabinets.importBook(previous, book, cabinetPath);
           }
           final result = {...book.toApiJson(), if (repaired) 'repaired': true};
           onCommitted?.call(result);
@@ -244,6 +266,7 @@ class LibraryRoutes {
     } finally {
       await form?.cancel();
     }
+    if (cabinetRevision != null) eventBus.publishCabinets(cabinetRevision!);
     final seq = saved.serverSeq;
     final bookKey = saved.record.bookKey;
     final title = saved.record.title;

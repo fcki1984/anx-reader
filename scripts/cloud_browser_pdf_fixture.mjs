@@ -1,4 +1,4 @@
-export function makePdf({ twoSpreads = false, colorSamples = false } = {}) {
+export function makePdf({ twoSpreads = false, colorSamples = false, selectionSamples = false } = {}) {
   const page = (content, extra = '') =>
     `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 480 740] /Contents ${content} 0 R /Resources << /Font << /F1 7 0 R >> >> ${extra} >>`;
   const stream = (text) => `<< /Length ${text.length} >>\nstream\n${text}\nendstream`;
@@ -11,7 +11,9 @@ export function makePdf({ twoSpreads = false, colorSamples = false } = {}) {
     page(6),
     stream((colorSamples ? '0 g 200 330 80 80 re f 1 0 0 rg 200 210 80 80 re f 0 g ' : '') +
       'BT /F1 16 Tf 40 690 Td (Internal destination) Tj 0 -60 Td (External site) Tj ET'),
-    stream('BT /F1 16 Tf 40 680 Td (first needle near top) Tj 0 -600 Td (second needle near bottom) Tj ET'),
+    stream('BT /F1 16 Tf 40 680 Td (first needle near top) Tj ' +
+      (selectionSamples ? '0 -50 Td (Shore breeze. Calm sea.) Tj 0 -18 Td (Still calm.) Tj 0 -532 Td ' : '0 -600 Td ') +
+      '(second needle near bottom) Tj ET'),
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     '<< /Type /Outlines /First 9 0 R /Last 10 0 R /Count 2 >>',
     '<< /Title (First) /Parent 8 0 R /Next 10 0 R /Dest [3 0 R /Fit] >>',

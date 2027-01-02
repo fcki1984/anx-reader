@@ -38,7 +38,7 @@ export function useEditionDisplay(kind: 'comic' | 'pdf', book: CloudBook, refere
           }
         : {
             ...(['fit-width', 'fit-page', 'manual'].includes(fit) && { fit }),
-            ...(typeof zoom === 'number' && zoom >= 0.5 && zoom <= 3 && { zoom }),
+            ...(typeof zoom === 'number' && zoom >= 0.1 && zoom <= 3 && { zoom }),
           };
     } catch {
       return {};

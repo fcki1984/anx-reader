@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_cloud_server/server.dart';
+import 'package:anx_cloud_server/services/service_log.dart';
 import 'package:anx_cloud_server/storage/hot_backups.dart';
 import 'package:anx_cloud_server/storage/library_backup.dart';
 import 'package:path/path.dart' as p;
@@ -35,6 +36,29 @@ void main() {
         ..setLastModifiedSync(
             DateTime.now().subtract(const Duration(minutes: 1)));
       await app.db.createHotBackup(backups);
+      app.logs.configure(level: LogLevel.debug);
+      app.logs.record(LogCategory.search,
+          durationMs: 101,
+          operation: LogOperation.scheduleIndex,
+          level: LogLevel.warning,
+          code: 'index_partial');
+      await app.logs.observe(
+          Request('POST', Uri.parse('https://localhost/api/ai/chat/stream')),
+          (_) {
+        app.logs.record(LogCategory.model,
+            durationMs: 101,
+            level: LogLevel.debug,
+            operation: LogOperation.modelHeaders,
+            httpStatus: 200);
+        app.logs.record(LogCategory.search,
+            durationMs: 643,
+            operation: LogOperation.lookup,
+            code: 'search_429');
+        app.logs.record(LogCategory.chat,
+            durationMs: 2100, operation: LogOperation.chat, httpStatus: 200);
+        return Response.ok('');
+      });
+      app.logs.configure(level: LogLevel.info);
       final session = await app.auth.createWebSession(
           deviceName: 'Maintenance test', userAgent: 'synthetic browser');
       final server = await io.serve(app.buildHandler(), '127.0.0.1', 0);

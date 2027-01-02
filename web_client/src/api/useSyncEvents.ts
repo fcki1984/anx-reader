@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryFilters } from '@tanstack/react-query';
 import { libraryStorageKey, libraryUrl, outbox, readingCache } from './client';
 import { deleteChatDrafts } from './useChatDraft';
 import { refreshWebState } from './webStateApi';
@@ -36,6 +36,19 @@ export function useSyncEvents(opts: {
         void refreshWebState();
       }
     };
+    const refreshCabinets = async (revision?: number) => {
+      if (chatLibrary !== libraryStorageKey('chat-maintenance')) return;
+      const filters: QueryFilters = {
+        queryKey: ['cabinets'],
+        predicate: q => revision === undefined || !Number.isSafeInteger(revision) ||
+          ((q.state.data as { revision?: number } | undefined)?.revision ?? -1) < revision,
+      };
+      // Invalidation alone reuses a still-pending initial GET. Cancel that
+      // request first so a delayed stale response cannot swallow this event.
+      await queryClient.cancelQueries(filters);
+      if (chatLibrary === libraryStorageKey('chat-maintenance'))
+        await queryClient.invalidateQueries(filters);
+    };
     const onReady = (event: Event) => {
       const data = (event as MessageEvent).data;
       if (data) {
@@ -44,6 +57,9 @@ export function useSyncEvents(opts: {
           if (interrupted || webRevision != null) void refreshWebState(webRevision);
         } catch { void refreshWebState(); }
       } else if (interrupted) void refreshWebState();
+      // The Web cabinet event does not advance the replay cursor.
+      // Cover changes made between the initial GET and SSE subscription.
+      void refreshCabinets();
       setConnected(true);
       if (interrupted) {
         // The stream may have missed an edit, even when no replay was sent.
@@ -228,6 +244,10 @@ export function useSyncEvents(opts: {
       if ((event as MessageEvent).data !== 'read')
         void queryClient.invalidateQueries({ queryKey: ['aiSessions'] });
     };
+    const onCabinets = (event: Event) => {
+      void refreshCabinets(Number((event as MessageEvent).data));
+    };
+    es.addEventListener('cabinets', onCabinets);
     es.addEventListener('ai-turns', onTurns);
     es.addEventListener('web-state', onState);
     es.addEventListener('ready', onReady);
@@ -236,6 +256,7 @@ export function useSyncEvents(opts: {
 
     return () => {
       window.clearTimeout(importTimer);
+      es.removeEventListener('cabinets', onCabinets);
       es.removeEventListener('ai-turns', onTurns);
       es.removeEventListener('web-state', onState);
       es.removeEventListener('ready', onReady);

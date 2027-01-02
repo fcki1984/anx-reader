@@ -227,7 +227,8 @@ it('continues a shelf filter into explicit library searches and restores it afte
     });
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
   };
-  expect(host.querySelector('nav [data-testid="global-search-btn"]')).toBeNull();
+  expect(host.querySelector('nav [data-testid="global-search-btn"]')).not.toBeNull();
+  expect(host.querySelector('.anx-cloud-status')?.nextElementSibling).toBe(host.querySelector('.anx-search'));
   expect(host.querySelectorAll('[data-testid="global-search-btn"]')).toHaveLength(1);
   await act(async () => host.querySelector<HTMLElement>('[data-folder="BookOnly"]')!.click());
   await click('书架管理');
@@ -255,7 +256,7 @@ it('continues a shelf filter into explicit library searches and restores it afte
   await act(async () => [...modal().querySelectorAll('button')]
     .find(button => button.textContent?.trim() === '返回书架')!.click());
   expect(filter().value).toBe('江岸');
-  await click('在全库查找');
+  await act(async () => host.querySelector<HTMLButtonElement>('nav [aria-label="在全库查找"]')!.click());
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
   await act(async () => modal().querySelector<HTMLButtonElement>('[data-testid="global-search-hit-0"]')!.click());
   await click('打开书籍');
@@ -270,7 +271,8 @@ it('continues a shelf filter into explicit library searches and restores it afte
   await press(filter(), 'Enter');
   await press(window, 'k', { metaKey: true });
   expect(document.activeElement).toBe(filter());
-  expect(host.querySelector('[data-testid="global-search-btn"]')).toBeNull();
+  await act(async () => host.querySelector<HTMLButtonElement>('nav [aria-label="在全库查找"]')!.click());
+  expect(document.activeElement).toBe(filter());
   expect(modal()).toBeNull();
   expect(library).toHaveBeenCalledTimes(count);
   expect(host.querySelector('[data-book="已删除"]')).not.toBeNull();

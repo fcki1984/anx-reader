@@ -66,7 +66,7 @@ try {
     if (origin !== url) return route.abort();
     if (!pathname.startsWith('/api/')) return route.continue();
     if (pathname === '/api/web/state') {
-      if (req.postData()?.includes('断线时未确认的草稿')) {
+      if (!interrupted && req.postData()?.includes('断线时未确认的草稿')) {
         interrupted++;
         return route.abort('failed');
       }
@@ -122,6 +122,8 @@ try {
       }
       return route.fulfill({ json: { notes: saved.filter((n) => n.bookKey === bookKey) } });
     }
+    if (req.method() === 'GET' && ['/api/ai/turns', '/api/ai/passage-discussions'].includes(pathname))
+      return route.fulfill({ json: { turns: [], discussions: [] } });
     if (pathname.startsWith('/api/ai/')) errors.push('Unexpected model API: ' + pathname);
     return route.fulfill({
       json: {
@@ -212,7 +214,7 @@ try {
   assert.equal(sent.length, 0);
   rejectNote = true;
   await button('发送想法').click();
-  await page.getByText('未能保存，文字留在输入框。').waitFor();
+  await page.getByText('合成拒绝 文字留在输入框。').waitFor();
   assert.equal(await thought.inputValue(), '未发的第一楼');
   assert.equal(sent.length, 0);
   rejectNote = false;
@@ -227,33 +229,32 @@ try {
   assert.equal(sent.length, 0);
   await button('重新连接').click();
   await resume.click();
-  assert.equal(await thought.inputValue(), '未发的第一楼');
+  assert.equal(await thought.inputValue(), '断线时未确认的草稿');
   assert.equal(interrupted, 1);
+  await flush();
   await page.reload({ waitUntil: 'domcontentloaded' });
   await resume.click();
-  assert.equal(await thought.inputValue(), '未发的第一楼');
-  console.log('PASS lost draft write stops editing, reconnect and immediate reopen recover confirmed text without replay');
+  assert.equal(await thought.inputValue(), '断线时未确认的草稿');
+  assert.equal(sent.length, 0);
+  console.log('PASS reconnect reconciles the interrupted draft without sending a note');
   await thought.fill('未发的第一楼，继续补写');
   const post = await submit(button('发送想法'));
   assert.equal(post.readerNote, '未发的第一楼，继续补写');
   assert.equal(post.cfi, expected.cfi);
   assert.equal(post.content, expected.text);
-  await button('回复').click();
-  await thought.fill('回复草稿');
+  assert.equal(await button('回复').count(), 0);
+  await thought.fill('第二条想法草稿');
+  await flush();
+  await open();
+  await resume.click();
+  assert.equal(await thought.inputValue(), '第二条想法草稿');
+  const next = await submit(button('发送想法'));
+  assert.equal(next.cfi, expected.cfi);
+  assert.equal(next.content, expected.text);
+  assert.equal(next.replyTo, undefined);
   await open();
   assert.equal(await resume.count(), 0);
-  const reply = page.getByRole('button', { name: /^继续回复草稿/ });
-  await reply.click();
-  await button('回复 我 · 1').waitFor();
-  assert(!(await thought.locator('xpath=ancestor::form').innerText()).includes('未发的第一楼'));
-  assert.equal(await thought.inputValue(), '回复草稿');
-  const replyPost = await submit(button('发送想法'));
-  assert.equal(replyPost.cfi, expected.cfi);
-  assert.equal(replyPost.content, expected.text);
-  assert.equal(replyPost.replyTo, post.clientThoughtId);
-  await open();
-  assert.equal(await reply.count(), 0);
-  console.log('PASS reply resumed with original parent and cleared after submit');
+  console.log('PASS next message resumed at the same passage without a parent and cleared after submit');
   console.log(
     'PASS EPUB first post, cloud draft, library/generation/book/file isolation, original quote and CFI after reload',
   );

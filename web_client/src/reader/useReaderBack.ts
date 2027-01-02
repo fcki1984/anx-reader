@@ -58,7 +58,7 @@ export function useReaderBack(...layers: Layer[]) {
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || !close.current) return;
-      if (document.querySelector('dialog[open]')) return;
+      if (document.querySelector('dialog[open], .anx-reply-usage')) return;
       event.preventDefault();
       dismiss();
     };

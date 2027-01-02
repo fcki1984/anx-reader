@@ -270,6 +270,31 @@ void main() {
     expect(hit['coverSha256'], book.coverSha256);
   });
 
+  test('comic lens reads only the versioned full scan, translation is retired',
+      () async {
+    final scan = img.Image(width: 128, height: 10000)
+      ..setPixelRgb(17, 9900, 77, 51, 24);
+    final original = img.encodePng(scan);
+    final archive = Archive()..addFile(ArchiveFile.bytes('long.png', original));
+    final book = (await importer.add(
+            fileName: 'long.cbz',
+            bytes: Uint8List.fromList(ZipEncoder().encode(archive)),
+            device: 'local'))
+        .book;
+    final path = 'comics/${Uri.encodeComponent(book.record.bookKey)}';
+    final page = '$path/page/0?v=${book.fileSha256}';
+    final preview = await send('$page&variant=display');
+    expect(img.decodeImage(await bytes(preview))!.height, 8192);
+    final full =
+        await send('$page&variant=original', etag: preview.headers['etag']);
+    expect(full.statusCode, 200);
+    expect(await bytes(full), original);
+    expect(await reusable('$page&variant=original'), original);
+    expect((await send('$path/page/0?v=old&variant=original')).statusCode, 409);
+    expect((await send('comics/translation')).statusCode, 404);
+    expect((await send('$path/translate/0', method: 'POST')).statusCode, 404);
+  });
+
   test(
       'clearing HTTP cache keeps the authenticated browser and login is required for 304',
       () async {

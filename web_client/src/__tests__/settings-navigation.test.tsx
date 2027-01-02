@@ -62,7 +62,7 @@ it('opens the six AI sections from settings and restores the list on return', as
     expect([...el.querySelectorAll('h3')].map((h) => h.textContent)).toEqual([
       'AI 服务',
       'AI 伴读体验',
-      'AI 对话显示',
+      'AI 会话设置',
       '系统提示词',
       '技能',
       'AI 工具',
@@ -76,7 +76,7 @@ it('opens the six AI sections from settings and restores the list on return', as
     await click('返回');
     expect(scroller.scrollTop).toBe(320);
     expect(el.querySelector('h2')?.textContent).toBe('AI 设置');
-    for (const title of ['AI 会话管理', '伴读角色（系统提示词）', '记忆库', '技能管理', '对话显示']) {
+    for (const title of ['AI 会话管理', '伴读角色（系统提示词）', '记忆库', '技能管理', 'AI 会话设置']) {
       await click(title);
       expect(el.querySelector('h2')?.textContent).toBe(title);
       await click('返回');

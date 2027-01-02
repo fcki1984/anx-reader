@@ -121,7 +121,7 @@ it('lists only valid cloud annotations of this edition and opens the original qu
       cfi: 'cfi',
       chapter: initial.chapter,
       quote: initial.quote,
-      replyTo: 'reply-id',
+      legacyDraftId: 'reply-id',
     });
     await act(async () => remote(thought, data('刚写的想法')));
     expect(el.textContent).toContain('刚写的想法');

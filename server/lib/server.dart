@@ -14,6 +14,7 @@ import 'routes/chat_maintenance.dart';
 import 'routes/native_services.dart';
 import 'routes/api_helpers.dart';
 import 'routes/auth_routes.dart';
+import 'routes/cabinet_routes.dart';
 import 'routes/comic_routes.dart';
 import 'routes/edition_routes.dart';
 import 'routes/events_routes.dart';
@@ -115,7 +116,6 @@ class AnxCloudApp {
       comics: comics,
     );
     final comicRoutes = ComicRoutes(
-      configStore: servicesConfig,
       db: db,
       blobStore: blobStore,
       comics: comics,
@@ -153,6 +153,7 @@ class AnxCloudApp {
         .add(notesRoutes.router.call)
         .add(WebStateRoutes(db, eventBus).router.call)
         .add(taxonomyRoutes.router.call)
+        .add(CabinetRoutes(db, eventBus).router.call)
         .add(searchRoutes.router.call)
         .add(ReadingVisualizationRoutes(db).router.call)
         .add(ChatMaintenanceRoutes(db, eventBus, servicesConfig,

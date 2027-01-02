@@ -266,6 +266,7 @@ it('stores only display preferences for the exact edition, without cloning defau
     expect(JSON.parse(cloudState.getItem(key)!)).toEqual({ fit: 'width', light: true });
     expect(savePreference).not.toHaveBeenCalled();
     await act(async () => first.host.querySelector<HTMLButtonElement>('[title="关闭"]')!.click());
+    await act(async () => first.host.querySelector<HTMLButtonElement>('[title="缩放"]')!.click());
     await act(async () => first.host.querySelector<HTMLButtonElement>('[title="放大"]')!.click());
     expect(JSON.parse(cloudState.getItem(key)!)).toEqual({ fit: 'width', light: true });
   } finally { await first.close(); }
@@ -363,10 +364,14 @@ it('pauses the timer during zoom and scrubbing, then grants a full new interval'
     await load(image(1));
     await act(async () => control('开始自动翻页').click());
     await tick(4500);
+    await act(async () => control('缩放').click());
     await act(async () => control('放大').click());
+    await act(async () => control('关闭缩放').click());
     await tick(15000);
     expect(image(1)).toBeTruthy();
+    await act(async () => control('缩放').click());
     await act(async () => control('缩小').click());
+    await act(async () => control('关闭缩放').click());
     await tick(4000);
     await scrub('pointerdown');
     await tick(8000);
@@ -531,7 +536,7 @@ it('targets the main visible strip scan, keeps the explicit selection across scr
     viewport.scrollTop = 320;
     await click('旋转漫画');
     expect(host.querySelector('header [title="旋转漫画"]')).toBeTruthy();
-    expect(host.querySelector('header [title="漫画翻译"]')).toBeTruthy();
+    expect(host.querySelector('header [title="放大镜"]')).toBeTruthy();
     expect(host.querySelector('[aria-pressed="true"][aria-label="选择第 3 页原图"]')).toBeTruthy();
     await click('选择第 4 页原图');
     await act(async () => {
@@ -546,5 +551,42 @@ it('targets the main visible strip scan, keeps the explicit selection across scr
       .toEqual({ all: 0, pages: { '4': 1 } });
     expect(host.querySelector('aside [role="status"]')?.textContent).toContain('第 4 页');
     expect(viewport.scrollTop).toBeCloseTo(481.25);
+  } finally { await close(); }
+});
+
+it('keeps the lens active across manual turns and pauses automatic turns until dismissal', async () => {
+  defaults = { comicDefaultLayout: 'single', comicAutoFlipSeconds: 5 };
+  vi.useFakeTimers();
+  const { host, image, load, close } = await reader(1, 4);
+  const click = (label: string) => act(async () => {
+    [...host.querySelectorAll('button')].find(b => b.title === label || b.textContent === label)!.click();
+  });
+  const tick = (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
+  try {
+    expect([...host.querySelectorAll('header [role="group"] button')].map(b => b.getAttribute('aria-label')))
+      .toEqual(['缩放', '旋转', '放大镜', '页面缩略图', '漫画阅读设置']);
+    expect(host.querySelector('[title="漫画翻译"],[title="高清原图"]')).toBeNull();
+    expect(host.querySelector('img[src*="variant=original"]')).toBeNull();
+    await load(image(1));
+    await click('开始自动翻页');
+    await tick(4500);
+    await click('放大镜');
+    await click('3×');
+    await tick(15000);
+    expect(image(1)).toBeTruthy();
+    await click('下一页');
+    expect(host.querySelector('[data-comic-lens]')).toBeNull();
+    await load(image(2));
+    expect(host.querySelector('[data-comic-lens="2"] img')?.getAttribute('src')).toMatch(/page\/1.*variant=original.*v=edition/);
+    await click('查看整张原图');
+    await tick(15000);
+    expect(host.querySelector('[data-comic-original="2"]')).toBeTruthy();
+    await click('返回放大镜');
+    expect(host.querySelector('[aria-label="放大倍率"] [aria-pressed=true]')?.textContent).toBe('3×');
+    await click('关闭放大镜');
+    await tick(4999);
+    expect(image(2)).toBeTruthy();
+    await tick(1);
+    expect(image(3)).toBeTruthy();
   } finally { await close(); }
 });

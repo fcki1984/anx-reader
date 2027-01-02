@@ -10,7 +10,7 @@ export function shelfHome(value: unknown): ShelfView {
   return value === 'comic' ? value : 'book';
 }
 
-export function inShelf(book: CloudBook, view: ShelfView) {
+export function inShelf(book: Pick<CloudBook, 'format'>, view: ShelfView) {
   return (book.format.toLowerCase() === 'cbz') === (view === 'comic');
 }
 

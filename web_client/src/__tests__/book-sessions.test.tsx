@@ -178,7 +178,10 @@ it('limits both lists and searches to the book, and keeps the selected branch an
     await app.write(search, '内部工具内容');
     expect(modal.querySelectorAll('[data-chat-session]')).toHaveLength(0);
     await app.write(search, '');
-    await app.click(app.action('复制分支文本'));
+    await app.click(app.label('管理会话 旧题目'));
+    await app.click(app.action('复制与导出'));
+    await app.click(app.action('复制当前分支'));
+    await app.click(app.label('返回更多'));
     expect(app.copy.mock.calls[0][0]).toContain('第一份回答');
     expect(app.copy.mock.calls[0][0]).not.toContain('另一份回答');
     expect(app.copy.mock.calls[0][0]).not.toContain('我的下一步');
@@ -266,7 +269,10 @@ it('Escape in the nested title editor leaves the book list and composer open', a
         dialogs[dialogs.length - 1].dispatchEvent(new Event('cancel', { cancelable: true }));
       });
     };
+    expect(app.target.querySelectorAll('dialog')).toHaveLength(3);
+    await closeTop();
     expect(app.target.querySelectorAll('dialog')).toHaveLength(2);
+    expect(app.target.querySelector('dialog[aria-label="更多操作"]')).not.toBeNull();
     await closeTop();
     expect(app.target.querySelectorAll('dialog')).toHaveLength(1);
     expect(app.target.querySelector('dialog')?.getAttribute('aria-label')).toBe('管理本书对话');

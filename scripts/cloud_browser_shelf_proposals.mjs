@@ -94,7 +94,7 @@ export async function checkShelfProposals({ page, tab, button, read, api, header
       },
       headers,
     );
-    await tab('AI 对话');
+    await tab('AI 会话');
     const ai = page.getByTestId('ai-chat-input');
     const tools = page.locator('summary[aria-label^="工具"]').first();
     const confirm = button('确认整批应用');

@@ -1,10 +1,60 @@
 import { PreferenceConflicts } from '../components/PreferenceConflicts';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { modePatch, recentCount, shelfMode, shelfModes, type ShelfMode } from '../utils/cabinets';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { shelfHome, shelfViews } from '../utils/shelf';
 
 export function coverWidth(value?: unknown) {
   return typeof value === 'number' && value >= 80 && value <= 260 && value % 10 === 0 ? value : 120;
+}
+
+export function RecentCountSetting({ prefs }: { prefs: ReturnType<typeof useSharedPreferences> }) {
+  const [draft, setDraft] = useState<string>();
+  const [invalid, setInvalid] = useState(false);
+  const latest = useRef(0);
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <strong className="font-medium">最近阅读</strong>
+        <span className="text-xs opacity-75">书籍、漫画各自计算</span>
+      </div>
+      <label className="flex flex-wrap items-center gap-2">
+        展示总数
+        <input
+          type="number"
+          aria-label="最近阅读显示数量"
+          min={0}
+          max={Number.MAX_SAFE_INTEGER}
+          step={1}
+          placeholder="全部"
+          aria-invalid={invalid}
+          disabled={!prefs.ready || prefs.conflicts.includes('webShelfRecentCount')}
+          className="ml-auto w-28 rounded-lg border border-[var(--anx-outline-variant)] bg-[var(--anx-surface)] p-2 text-base"
+          value={draft ?? recentCount(prefs.values.webShelfRecentCount) ?? ''}
+          onChange={(event) => {
+            const field = event.currentTarget;
+            const key = ++latest.current;
+            const value = field.value === '' ? null : field.valueAsNumber;
+            setDraft(field.value);
+            const invalid = !field.validity.valid || (value !== null && recentCount(value) === undefined);
+            setInvalid(invalid);
+            if (invalid) return;
+            void prefs
+              .save({ webShelfRecentCount: value })
+              .catch(() => {
+                // The surrounding panel reports failed preference saves.
+              })
+              .finally(() => {
+                if (key === latest.current) setDraft(undefined);
+              });
+          }}
+        />
+        本
+      </label>
+      {invalid && <p role="alert">请输入 0 或正整数，或者留空。</p>}
+      <p className="text-xs opacity-75">留空显示全部，填 0 隐藏。每屏根据可用宽度显示 1 到 3 本。</p>
+    </div>
+  );
 }
 
 export function ShelfAppearance() {
@@ -28,10 +78,32 @@ export function ShelfAppearance() {
           onChange={(e) => save('webShelfHome', e.target.value)}
         >
           {Object.entries(shelfViews).map(([id, label]) => (
-            <option key={id} value={id}>{label}</option>
+            <option key={id} value={id}>
+              {label}
+            </option>
           ))}
         </select>
       </label>
+      <label className="flex flex-wrap items-center justify-between gap-2">
+        浏览方式
+        <select
+          disabled={
+            !prefs.ready ||
+            prefs.saving ||
+            prefs.conflicts.some((k) => k === 'webShelfCabinetMode' || k === 'bookshelfListView')
+          }
+          className="rounded-lg border border-[var(--anx-outline-variant)] bg-[var(--anx-surface)] p-2"
+          value={shelfMode(prefs.values)}
+          onChange={(e) => void prefs.save(modePatch(e.target.value as ShelfMode)).catch(() => {})}
+        >
+          {Object.entries(shelfModes).map(([id, label]) => (
+            <option key={id} value={id}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <RecentCountSetting prefs={prefs} />
       <label className="flex flex-wrap items-center gap-3">
         网格封面宽度
         <input
@@ -46,18 +118,18 @@ export function ShelfAppearance() {
           onChange={(e) => {
             const next = e.target.valueAsNumber;
             setDraftWidth(next);
-            void prefs.save({ bookCoverWidth: next }).catch(() => {
-              // The shared preferences query refreshes after a failed edit.
-            }).finally(() => setDraftWidth((value) => value === next ? undefined : value));
+            void prefs
+              .save({ bookCoverWidth: next })
+              .catch(() => {
+                // The shared preferences query refreshes after a failed edit.
+              })
+              .finally(() => setDraftWidth((value) => (value === next ? undefined : value)));
           }}
         />
         <output>{width} px</output>
       </label>
       <p className="text-xs opacity-75">封面宽度随云库保存，实际大小随可用空间调整。</p>
-      <fieldset
-        disabled={!prefs.ready || prefs.saving}
-        className="flex flex-wrap items-center gap-x-6 gap-y-2"
-      >
+      <fieldset disabled={!prefs.ready || prefs.saving} className="flex flex-wrap items-center gap-x-6 gap-y-2">
         <label className="flex items-center gap-2 whitespace-nowrap">
           文件夹封面
           <select
@@ -71,7 +143,6 @@ export function ShelfAppearance() {
         </label>
         {(
           [
-            ['bookshelfListView', '列表书架', false],
             ['showBookTitleOnDefaultCover', '默认封面显示书名', true],
             ['showAuthorOnDefaultCover', '默认封面显示作者', true],
             ['useOriginalCoverRatio', '完整显示封面原图', true],

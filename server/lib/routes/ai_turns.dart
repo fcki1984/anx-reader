@@ -1,5 +1,10 @@
 part of 'ai_routes.dart';
 
+bool _invitesThoughtAi(String? text) =>
+    text != null &&
+    text.trim().toLowerCase() != '@ai' &&
+    RegExp(r'(^|\s)@ai(?![a-z0-9_.-])', caseSensitive: false).hasMatch(text);
+
 /// A submission is durable as soon as the question and its receipt commit.
 /// The HTTP consumer may go away at any point, even before the first byte.
 extension _BackgroundReplies on AiAndServicesRoutes {
@@ -461,8 +466,7 @@ extension _BackgroundReplies on AiAndServicesRoutes {
           note.thoughtId == null ||
           note.versions?.pending == true ||
           messages.last['content'] != note.readerNote ||
-          !RegExp(r'(^|\s)@ai(?![a-z0-9_.-])', caseSensitive: false)
-              .hasMatch(note.readerNote ?? '') ||
+          !_invitesThoughtAi(note.readerNote) ||
           _running.values.any((t) => t.thoughtKey == note.noteKey) ||
           _activeTurns.values
               .any((t) => !t.settled && t.noteKey == note.noteKey)) {

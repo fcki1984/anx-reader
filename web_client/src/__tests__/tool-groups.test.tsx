@@ -223,7 +223,7 @@ it('respects unbound, associated, PDF and EPUB contexts without erasing saved ch
 it('uses one grant per kind for all books and includes discussions without extra checkboxes', () => {
   act(() => root.render(<Chat format="epub" />));
   expect(input('搜索笔记').closest('section')?.contains(input('写笔记'))).toBe(true);
-  expect(input('搜索笔记').closest('label')?.textContent).toContain('标注、书签、想法和楼内回复（含 AI）');
+  expect(input('搜索笔记').closest('label')?.textContent).toContain('标注、书签和想法（含 AI 消息）');
   expect(el.textContent).toContain('不包括独立 AI 会话和个人记忆');
   expect(el.textContent).not.toContain('提议修改');
   expect(el.textContent).toContain('先展示方案');

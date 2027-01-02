@@ -39,7 +39,7 @@ const categories = [
 export type SettingsCategory = (typeof categories)[number][0];
 const advancedItems = [
   ['scan', '扫描导入', FolderInput, '从云库服务器选择书籍与漫画'],
-  ['logs', '日志', Logs, '查看、关闭或清空运行日志'],
+  ['logs', '日志', Logs, '运行日志、记录级别和总容量'],
 ] as const;
 type AdvancedItem = (typeof advancedItems)[number][0];
 
@@ -63,7 +63,7 @@ const aiGroups = [
       ['followup', '智能追问建议', '随回答生成或单独生成'],
     ],
   ],
-  ['AI 对话显示', [['display', '对话显示', '会话字号、列表布局与书内面板位置']]],
+  ['AI 会话设置', [['display', 'AI 会话设置', 'Markdown、工具步骤、代码块、字号和布局']]],
   [
     '系统提示词',
     [

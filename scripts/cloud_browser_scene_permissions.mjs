@@ -92,7 +92,7 @@ export async function checkScenePermissions({
       'PASS five cloud switches persist across reload and an independent login, automatic titles pause, no service config writes',
     );
     await width(1240);
-    await tab('AI 对话');
+    await tab('AI 会话');
     const input = page.getByTestId('ai-chat-input');
     const send = page.getByTestId('ai-chat-send-btn');
     const picker = page.getByTestId('chat-model-select');

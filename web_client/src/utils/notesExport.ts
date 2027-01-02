@@ -1,3 +1,4 @@
+import { orderMessages } from '../api/threads';
 import type { CloudBook, CloudNote } from '../api/types';
 import { decodePdfRegionAnchor, extractPdfPageNumber, parseComicProgress } from '../reader/locators';
 import { parseReference as readReference } from '../reader/noteReference';
@@ -32,35 +33,8 @@ function* discussions(list: CloudNote[]) {
     if (!post.isThought || !post.cfi) yield [post];
     else {
       const group = groups.get(post.cfi);
-      if (group) yield group;
+      if (group) yield orderMessages(group);
       groups.delete(post.cfi);
-    }
-  }
-}
-
-// An iterative walk also preserves orphans, cycles and duplicate imported IDs.
-function* threadOrder(posts: CloudNote[]) {
-  const byId = new Map<string, number>();
-  for (const [i, post] of posts.entries()) {
-    if (post.thoughtId) byId.set(post.thoughtId, byId.has(post.thoughtId) ? -1 : i);
-  }
-  const children = new Map<number, number[]>();
-  for (const [i, post] of posts.entries()) {
-    const parent = post.replyTo ? (byId.get(post.replyTo) ?? -1) : -1;
-    const replies = children.get(parent) ?? [];
-    replies.push(i);
-    children.set(parent, replies);
-  }
-  const seen = new Set<number>();
-  for (const root of [...(children.get(-1) ?? []), ...posts.keys()]) {
-    const stack = [{ index: root, depth: 0 }];
-    while (stack.length) {
-      const { index, depth } = stack.pop()!;
-      if (seen.has(index)) continue;
-      seen.add(index);
-      yield { post: posts[index], depth };
-      const replies = children.get(index) ?? [];
-      for (let j = replies.length - 1; j >= 0; j--) stack.push({ index: replies[j], depth: depth + 1 });
     }
   }
 }
@@ -131,24 +105,20 @@ export function exportNotesAsMarkdown(
       lines.push((plain ? '' : mergeChapters ? '#### ' : '### ') + oneLine(meta));
       passage(n.content, n.cfi);
       lines.push('');
-      for (const { post, depth } of threadOrder(posts)) {
-        const indent = '  '.repeat(depth);
-        const continuation = post.isThought ? indent + '  ' : indent;
+      for (const post of posts) {
+        const continuation = post.isThought ? '  ' : '';
         if (post.isThought) {
           const identity = post.isAiThought ? 'AI' : '我';
           const info = [
             plain ? identity : '**' + identity + '**',
             post.thoughtId && '#' + post.thoughtId,
-            post.replyTo && '回复 #' + post.replyTo,
-            post.replyTo && !depth && '上级未关联',
-            post.updateTimeIso?.slice(0, 10),
+            (post.createTimeIso || post.updateTimeIso)?.slice(0, 10),
           ]
             .filter(Boolean)
             .join(' · ');
           const value = post.readerNote ?? '';
           lines.push(
-            indent +
-              (plain ? '' : '- ') +
+            (plain ? '' : '- ') +
               oneLine(info) +
               '  ' +
               (plain ? value : value.replace(/\r\n?|\n/g, '\n' + continuation)),

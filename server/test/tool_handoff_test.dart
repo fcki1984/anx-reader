@@ -302,6 +302,10 @@ void main() {
       if (protocol == 'responses') {
         expect(fork['prompt_cache_key'], _key);
         expect(fork['store'], isFalse);
+        expect(fork, isNot(contains('instructions')));
+        expect(_history(fork).where((m) => m['role'] == 'developer'),
+            hasLength(1));
+        expect(_history(fork).first['content'], _system);
       }
       expect(flow.reports.last['prefixRequests'], 1);
       expect(flow.invocations, 3);

@@ -24,7 +24,9 @@ export async function checkChatUi({ page, sessions, button, snap, url, blank, ex
       const trigger = menu.querySelector('summary').getBoundingClientRect();
       const row = element.getBoundingClientRect();
       return {
-        menuGap: trigger.left - bubble.right,
+        menuGap: element.dataset.chatRole === 'assistant'
+          ? trigger.top - bubble.bottom
+          : trigger.left - element.querySelector('.anx-chat-column').getBoundingClientRect().right,
         endGap: row.right - trigger.right,
         top: paragraph.top - bubble.top,
         bottom: bubble.bottom - paragraph.bottom,
@@ -42,10 +44,11 @@ export async function checkChatUi({ page, sessions, button, snap, url, blank, ex
     await item.locator('p').first().waitFor();
     await page.mouse.move(1, 1);
     // Measure after the reader's opening transition, before hovering the row.
+    await item.scrollIntoViewIfNeeded();
     await (await item.elementHandle()).waitForElementState('stable');
     const before = await measure(item);
     assert(before.top <= 12 && before.bottom <= 12, JSON.stringify(before));
-    assert(before.menuGap >= 0 && before.menuGap <= 8, 'actions must sit just right of the ' + role + ' bubble');
+    assert(before.menuGap >= 0 && before.menuGap <= 8, 'actions belong beside the question or immediately below the answer');
     if (role === 'user') assert(Math.abs(before.endGap) <= 1, 'keep the question right-aligned');
     assert.equal(before.visible, touch);
     assert.equal(before.hit, touch);
@@ -63,15 +66,7 @@ export async function checkChatUi({ page, sessions, button, snap, url, blank, ex
       await summary.press('Enter');
     } else await activate(summary);
     await panel.waitFor();
-    if (role === 'assistant') {
-      await activate(panel.locator('details[aria-label="模型用量"] > summary'));
-      await panel.getByText('输入 40 tokens').waitFor();
-      assert.match(
-        await panel.innerText(),
-        /模型 · picture[\s\S]*输出 20 tokens[\s\S]*缓存命中 10 tokens（25.0%）/,
-      );
-      await snap(ui + (book ? '-book-usage' : '-global-usage'));
-    } else await panel.getByText('编辑并重发').waitFor();
+    if (role === 'user') await panel.getByText('编辑并重发').waitFor();
     assert.deepEqual((await measure(item)).rect, before.rect);
     const overlap = await panel.evaluate((node) => {
       const area = node.getBoundingClientRect();
@@ -92,6 +87,18 @@ export async function checkChatUi({ page, sessions, button, snap, url, blank, ex
       assert(await summary.evaluate((el) => document.activeElement === el));
     } else await activate(summary);
     await panel.waitFor({ state: 'hidden' });
+    if (role === 'assistant') {
+      await activate(item.getByRole('button', { name: '整条回答用量' }));
+      const usage = page.getByRole('group', { name: '整条回答的用量' });
+      await usage.waitFor();
+      assert.deepEqual(await usage.locator('div').allTextContents(), [
+        'input_tokens:40', 'output_tokens:20', 'total_tokens:—', 'cached_tokens:10', 'reasoning_tokens:—',
+      ]);
+      await snap(ui + (book ? '-book-usage' : '-global-usage'));
+      await page.keyboard.press('Escape');
+      await usage.waitFor({ state: 'hidden' });
+      await item.getByRole('button', { name: '整条回答用量' }).waitFor();
+    }
     console.log(
       'PASS',
       ui,
@@ -105,6 +112,17 @@ export async function checkChatUi({ page, sessions, button, snap, url, blank, ex
   const existing = async (book) => {
     const input = page.getByTestId(book ? 'inbook-ai-input' : 'ai-chat-input');
     await input.fill('原会话续稿');
+    for (const enabled of [false, true]) {
+      await activate(page.locator('summary[aria-label="会话菜单"]'));
+      await activate(page.getByRole('link', { name: 'AI 会话设置', exact: true }));
+      const option = page.getByRole('switch', { name: '在回答消息中渲染 Markdown' });
+      await option.waitFor();
+      assert.equal(await option.isChecked(), !enabled);
+      await activate(option);
+      await activate(button('返回对话'));
+      await expectText(input, '原会话续稿');
+      await page.locator('[data-chat-answer] ' + (enabled ? '.anx-reading-markdown' : '.anx-chat-raw')).waitFor();
+    }
     const menu = page.locator('summary[aria-label="联网搜索"]');
     await activate(menu);
     await page.getByRole('checkbox', { name: '允许联网搜索' }).check();
@@ -133,16 +151,18 @@ export async function checkChatUi({ page, sessions, button, snap, url, blank, ex
   await entry.waitFor();
   assert.equal(await entry.locator('button').count(), 2);
   await activate(button('管理会话 会话a2'));
-  await entry.getByRole('button', { name: '删除' }).waitFor();
+  const management = page.getByRole('dialog', { name: '更多操作' });
+  await management.getByRole('button', { name: '删除' }).waitFor();
   assert(page.url().endsWith('?session=a1'));
-  await activate(button('管理会话 会话a2'));
+  await activate(management.getByRole('button', { name: '关闭更多' }));
+  await management.waitFor({ state: 'hidden' });
   assert.equal(await entry.locator('button').count(), 2);
   await activate(entry.getByText('会话a2', { exact: true }));
   await page.waitForURL('**/ai?session=a2');
   await page.setViewportSize({ width: 320, height: 690 });
   const answer = page.locator('[data-chat-answer]');
   await answer.locator('table').waitFor();
-  assert(await answer.locator('pre').evaluate((node) => node.scrollWidth > node.clientWidth));
+  assert(await answer.locator('pre').evaluate((node) => node.scrollWidth <= node.clientWidth));
   const longMenu = page.locator('summary[aria-label="回答操作"]');
   if (touch) await longMenu.tap();
   else await longMenu.press('Enter');
@@ -257,6 +277,13 @@ export async function checkChatUi({ page, sessions, button, snap, url, blank, ex
   await revealReaderToolbar(page);
   await activate(page.getByTestId('epub-ai-btn'));
   await page.getByLabel('本书对话').selectOption('a1');
+  // In WebKit the first vertical scrollbar takes a layout pass of its own.
+  // Let the reader restore the final width and tail before moving to the question.
+  await page.waitForFunction(() => {
+    const box = document.querySelector('[data-chat-scroll=book]');
+    return box?.querySelector('[data-chat-answer]') && box.scrollWidth <= box.clientWidth + 1 &&
+      box.scrollHeight - box.clientHeight - box.scrollTop < 2;
+  });
   await action('user', true);
   await action('assistant', true);
   await existing(true);

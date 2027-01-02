@@ -27,7 +27,6 @@ import { CloudStoragePanel } from '../components/CloudStoragePanel';
 import { SharedTranslationSettings } from '../components/SharedTranslationSettings';
 import { defaultContext, defaultTemperature, generationIssue } from '../api/modelParameters';
 import { ProviderDetails, GenerationInput, GenerationSummary, clearKeys, testDraft } from '../components/ProviderDetails';
-import { aiTabChoice } from '../api/sessionChoice';
 import { PersonalMemory, AutomaticMemory } from '../components/PersonalMemory';
 import { ShelfAppearance } from '../components/ShelfAppearance';
 import { MessageInputSetting } from '../components/MessageInput';
@@ -813,10 +812,10 @@ export function SettingsPage({ onLoggedOut }: SettingsPageProps) {
             {item === 'roles' && <CompanionCatalog knowledgeTab="roles" />}
             {item === 'memory' && (
               <>
-                <AutomaticMemory expanded modelLink={aiLink('models', '按场景指定模型')} />
+                <AutomaticMemory expanded />
                 <section className="anx-panel space-y-3 p-4 text-sm" aria-label="管理个人记忆">
                   <h3 className="font-semibold">管理个人记忆</h3>
-                  <PersonalMemory sessionId={aiTabChoice().id} />
+                  <PersonalMemory />
                 </section>
               </>
             )}

@@ -233,7 +233,7 @@ it('uses the single shared default only for separately authorized tasks and foll
     expect(host.textContent).toContain('点选只会填入输入框，由你决定是否发送');
     expect(follow.value).toBe('');
     expect(select('压缩模型').value).toBe('default');
-    expect(host.textContent).toContain('提取模型 · analysis');
+    expect(host.textContent).not.toContain('提取模型 ·');
     expect(label('开启记忆').querySelector('input')!.checked).toBe(false);
     expect(label('自动压缩长对话').querySelector('input')!.checked).toBe(false);
     await finish();
@@ -265,7 +265,7 @@ it('uses the single shared default only for separately authorized tasks and foll
       ...config.ai,
       taskDefaults: { followUp: changed, memory: changed, compression: changed },
     });
-    expect(host.textContent).toContain('提取模型 · analysis');
+    expect(host.textContent).not.toContain('提取模型 ·');
     expect(follow.value).toBe('default');
     await finish();
     expect(assist.startTurn().turnAssistance).toMatchObject({

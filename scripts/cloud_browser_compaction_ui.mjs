@@ -208,12 +208,8 @@ try {
   assert(policyStamp);
   await page.goto(origin + '/ai?session=local');
   const savedAnswer = page.locator('[data-chat-row="last"]');
-  const disclosure = savedAnswer.getByText('本轮上下文', { exact: true });
-  await disclosure.click();
-  await savedAnswer.getByText(/压缩前 7600.*压缩后 2680/).waitFor();
-  await savedAnswer.getByText(/摘要用量.*输入 830.*输出 94.*缓存命中 未提供/).waitFor();
   await savedAnswer.getByText(/已跳过最早的 2 条历史消息.*原文仍保存在会话中/).waitFor();
-  await disclosure.click();
+  assert.doesNotMatch(await savedAnswer.textContent(), /本轮上下文|压缩前 7600|摘要用量|缓存命中/);
   await page.locator('summary[aria-label="会话菜单"]').click();
   await text('压缩上下文').click();
   const dialog = page.getByRole('dialog', { name: '会话压缩' });
@@ -236,11 +232,19 @@ try {
         window.events.dispatchEvent(new MessageEvent('web-state', { data: JSON.stringify({ revision }) })),
       ++revision,
     );
+    // Wait for this exact legacy record to reach the client before asserting
+    // its internal diagnostics are absent, even from closed disclosures.
+    await page.waitForFunction(async ([key, value]) => {
+      const { cloudState } = await import('/src/api/cloudState.ts');
+      const { libraryStorageKey } = await import('/src/api/client.ts');
+      return cloudState.getItem(libraryStorageKey(key)) === value;
+    }, [resultKey, entries[resultKey]]);
+    assert.doesNotMatch(await page.locator('body').textContent(),
+      /本轮上下文|本轮已使用|本轮在本地归纳|压缩前 7000|参考请求输入|缓存命中 (?:未提供|[0-9])|摘要用量|短期交接 ·|本轮对话模型另请求|工具摘要未全部完成|只保留了公开结果预览|模型没有收到全部工具依据|未能完成压缩/);
   };
   const tools = { covered: 6, retained: 2 };
   await push({ toolCompaction: tools });
-  await dialog.getByText('本轮在本地归纳了 6 个').waitFor();
-  assert.equal(await dialog.getByText('自动摘要 · 下一问发送时使用').count(), 0);
+  assert.equal(await dialog.getByText('自动摘要 · 待下一问采用').count(), 0);
   const report = {
     toolCompaction: tools,
     checkpoint: { throughId: 'last', text: '早期对话提到海边的灯塔。' },
@@ -249,23 +253,16 @@ try {
     partial: true,
   };
   await push(report);
-  await dialog.getByText('本轮已使用闲置后续聊时生成的摘要').waitFor();
-  await dialog.getByText('回答结束后已生成自动摘要').waitFor();
-  await dialog.getByText('本次仅压缩了部分早期对话').waitFor();
   await text(report.checkpoint.text).waitFor();
   await snap('03-live-report');
   await page.setViewportSize({ width: 320, height: 780 });
   await snap('04-narrow');
   assert(await dialog.evaluate((el) => el.clientWidth >= el.scrollWidth));
   await push({ reason: 'before', applied: 'before' });
-  await dialog.getByText('本轮已使用提问前生成的摘要').waitFor();
   await push({ reason: 'cold', failed: true });
-  await dialog.getByText('闲置后续聊时未能完成压缩').waitFor();
   await push({ reason: 'before', failed: true });
-  await dialog.getByText('提问前未能完成压缩').waitFor();
   assert.equal(await text(report.checkpoint.text).count(), 0);
   await push({ ...report, messageId: 'other' });
-  await dialog.getByText('提问前未能完成压缩').waitFor({ state: 'hidden' });
   assert.equal(await text(report.checkpoint.text).count(), 0);
   const receipt = {
     decisions: [
@@ -280,23 +277,11 @@ try {
       prefixRequests: 1, usage: { inputTokens: 2123, outputTokens: 55, cacheReadTokens: 0 } },
   };
   await push(receipt);
-  await dialog.getByText(/压缩前 7000.*压缩后 2840.*8192/).waitFor();
-  await dialog.getByText(/参考请求输入 5890.*缓存命中 未提供/).waitFor();
-  await dialog.getByText(/参考请求输入 2600.*缓存命中 892/).waitFor();
-  await dialog.getByText(/摘要用量.*输入 640.*输出 84.*缓存命中 0/).waitFor();
-  await dialog.getByText(/短期交接.*已使用.*还可沿用 1 轮/).waitFor();
-  await dialog.getByText(/本轮对话模型另请求 2 次.*摘要覆盖 5 步/).waitFor();
-  await dialog.getByText(/工具摘要未全部完成/).waitFor();
-  await dialog.getByText(/工具摘要用量.*输入 2123.*输出 55.*缓存命中 0/).waitFor();
-  await dialog.getByText(/3 步只保留了公开结果预览/).waitFor();
   assert(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
-  await snap('05-decision');
+  await snap('05-saved-summary');
   await push({ ...receipt, toolCompaction: { ...receipt.toolCompaction, evidenceOutsideWindow: true } });
-  await dialog.getByText(/模型没有收到全部工具依据/).waitFor();
-  assert.equal(await dialog.getByText(/3 步只保留了公开结果预览/).count(), 0);
   await push({ ...receipt, handoff: { ...receipt.handoff, throughId: 'sibling' } });
-  await dialog.getByText(/短期交接 · 本轮已使用/).waitFor({ state: 'hidden' });
-  await dialog.getByRole('button', { name: '查看第 1 轮原问题' }).click();
+  await dialog.getByRole('button', { name: '查看第一轮原问题' }).click();
   await dialog.waitFor({ state: 'hidden' });
   await page.getByRole('button', { name: '回到最新消息' }).waitFor();
   const nav = page.locator('.anx-turn-nav > summary');
@@ -309,7 +294,7 @@ try {
   const atTop = node => node.evaluate(el =>
     Math.abs(el.getBoundingClientRect().top - el.closest('[data-chat-scroll]').getBoundingClientRect().top) < 3);
   const question = page.locator('[data-chat-row="q"]');
-  assert(await atTop(question), 'the compression report must jump to the original question');
+  assert(await atTop(question), 'the saved summary must jump to the original question');
   await nav.click();
   await page.getByText('第 1 / 2 轮 · 前 1 轮已摘要', { exact: true }).waitFor();
   for (const phrase of ['仅在步骤', '另一条路径', '旧灯塔摘要']) {
@@ -423,7 +408,7 @@ try {
   await page.getByRole('button', { name: '返回第 2 轮' }).waitFor();
   console.log('PASS original branch, summary sources, numeric text, all 200 matches, role and AND filters, Unicode offsets, split hit and return');
   console.log('PASS nested collapsed map and hidden flashcard found without revealing answers or changing selections, Back restored original view');
-  console.log('PASS model budgets, opt-in, exact idle trigger, actual vs unknown cache, rolling tool summary, handoff and original question');
+  console.log('PASS model budgets, opt-in, exact idle trigger, no reply diagnostics in saved messages or settings, summary source jumps');
   assert.deepEqual(errors, []);
   console.log(
     'PASS threshold 45 boundaries, retained turns, managed tool-only, partial, applied cold, after, before failure and sibling report updates in open dialog through web-state, 320px, no AI calls',

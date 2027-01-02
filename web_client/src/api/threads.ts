@@ -1,91 +1,47 @@
 import type { CloudNote } from './types';
 
-export interface ThreadRow {
-  note: CloudNote;
-  child: boolean;
-  floor: number;
-  number: string;
-  rootKey: string;
-  replyCount: number;
-  target?: { noteKey: string; number: string };
+export const passageKey = (n: CloudNote) => JSON.stringify([n.bookKey, n.cfi || n.noteKey]);
+
+// Dart writes microseconds. Date.parse alone can tie two distinct writes.
+// Use the immutable key as the final tie-breaker, even after an edit.
+function created(n: CloudNote) {
+  const iso = n.createTimeIso || n.updateTimeIso;
+  const fraction = iso?.match(/\.(\d{4,})/)?.[1] ?? '';
+  return (Date.parse(iso) || 0) * 1000 + Number(fraction.padEnd(6, '0').slice(3, 6));
 }
 
-// Callers supply one passage, in creation order. Keep the actual reply chain
-// for editing/undo but number the entire floor chronologically, as on native.
-export function threadRows(notes: CloudNote[]) {
-  const ids = new Set(notes.map((n) => n.thoughtId).filter(Boolean));
-  const order = new Map(notes.map((n, i) => [n, i]));
-  const links = new Map<string, CloudNote[]>();
-  for (const n of notes)
-    if (n.replyTo) {
-      const list = links.get(n.replyTo) ?? [];
-      list.push(n);
-      links.set(n.replyTo, list);
+// Sort one passage, matching orderPassageMessages on the server. Legacy
+// timestamps can be date-only. Resolve tied predecessors as a chain, since
+// pairwise comparisons of direct relatives would not be transitive.
+export function orderMessages(messages: CloudNote[]) {
+  const rows = messages.map(note => ({ note, time: created(note) }))
+    .sort((a, b) => a.time - b.time ||
+      (a.note.noteKey < b.note.noteKey ? -1 : a.note.noteKey > b.note.noteKey ? 1 : 0));
+  const byId = new Map<string, number | undefined>();
+  rows.forEach(({ note, time }, index) => {
+    if (!note.thoughtId) return;
+    const key = time + ':' + note.thoughtId;
+    // Duplicated IDs cannot identify a unique predecessor.
+    byId.set(key, byId.has(key) ? undefined : index);
+  });
+  const seen = new Set<number>();
+  const ordered: CloudNote[] = [];
+  for (let start = 0; start < rows.length; start++) {
+    if (seen.has(start)) continue;
+    const chain: CloudNote[] = [];
+    let index: number | undefined = start;
+    // No recursion or loss of rows on broken links, cycles or very long chains.
+    while (index !== undefined && !seen.has(index)) {
+      seen.add(index);
+      const { note, time }: (typeof rows)[number] = rows[index];
+      chain.push(note);
+      index = note.replyTo ? byId.get(time + ':' + note.replyTo) : undefined;
     }
-  const seen = new Set<string>();
-  const result: ThreadRow[] = [];
-  let floor = 0;
-  const visit = (root: CloudNote) => {
-    if (seen.has(root.noteKey)) return;
-    floor++;
-    const queue = [root],
-      replies: CloudNote[] = [];
-    for (const n of queue) {
-      if (seen.has(n.noteKey)) continue;
-      seen.add(n.noteKey);
-      if (n !== root) replies.push(n);
-      if (n.thoughtId) queue.push(...(links.get(n.thoughtId) ?? []));
-    }
-    replies.sort((a, b) => order.get(a)! - order.get(b)!);
-    result.push({
-      note: root,
-      child: false,
-      floor,
-      number: String(floor),
-      rootKey: root.noteKey,
-      replyCount: replies.length,
-    });
-    const children = replies.map((note, i) => ({
-      note,
-      child: true,
-      floor,
-      number: floor + '-' + (i + 1),
-      rootKey: root.noteKey,
-      replyCount: 0,
-    }));
-    const byId = new Map(children.map((row) => [row.note.thoughtId, row]));
-    for (const row of children) {
-      const target = row.note.replyTo && byId.get(row.note.replyTo);
-      result.push(
-        target && target !== row
-          ? { ...row, target: { noteKey: target.note.noteKey, number: target.number } }
-          : row,
-      );
-    }
-  };
-  notes.filter((n) => !n.replyTo || !ids.has(n.replyTo)).forEach(visit);
-  notes.forEach(visit); // An orphaned or cyclic legacy thread stays readable.
-  return result;
-}
-
-export function branchOf(key: string, notes: CloudNote[]) {
-  const root = notes.find((n) => n.noteKey === key);
-  if (!root?.isThought) return;
-  const remaining = new Set(
-    notes.filter(
-      (n) => !n.isDeleted && n.isThought && n.bookKey === root.bookKey && n.cfi === root.cfi && n !== root,
-    ),
-  );
-  const branch: Record<string, number> = {};
-  const queue = [root];
-  for (const parent of queue) {
-    if (!parent.thoughtId) continue;
-    for (const n of remaining)
-      if (n.replyTo === parent.thoughtId) {
-        remaining.delete(n);
-        branch[n.noteKey] = n.serverSeq;
-        queue.push(n);
-      }
+    while (chain.length) ordered.push(chain.pop()!);
   }
-  return branch;
+  return ordered;
+}
+
+export function passageMessages(notes: CloudNote[], book: string, cfi: string) {
+  return orderMessages(notes.filter(n => n.isThought && n.bookKey === book && n.cfi === cfi && !n.isDeleted));
 }

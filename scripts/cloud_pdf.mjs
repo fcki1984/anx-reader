@@ -1,6 +1,6 @@
 // Run from the repository root with CHROME and PLAYWRIGHT_CORE set to local
 // binaries/modules. Imports a synthetic CID PDF into an ephemeral loopback hub.
-import { pinPdfToolbar, pdfTool } from './cloud_browser_pdf_tools.mjs';
+import { pinPdfToolbar, pdfTool, setPdfLayout } from './cloud_browser_pdf_tools.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
@@ -236,13 +236,13 @@ try {
   await page.goto(reader);
   await page.locator('[data-pdf-page="1"] canvas').waitFor();
   await pinPdfToolbar(page);
-  await title('目录').click();
+  await title('目录与书签').click();
   await page.getByText('Chinese', { exact: true }).click();
   await page.locator('[data-pdf-page="2"] [data-pdf-offset]').first().waitFor();
   assert(ranges > 0);
   console.log('PASS byte ranges, page 1, outline to Chinese CID page 2');
   await snap('chinese');
-  await pdfTool(page, '搜索');
+  await pdfTool(page, '书内搜索');
   await page.getByLabel('书内关键词').fill('中文检索');
   await page.locator('aside form button').click();
   await page.locator('aside button').filter({ hasText: '中文检索' }).click();
@@ -264,6 +264,7 @@ try {
       span.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     });
   await selectRepeated();
+  await title('更多').click();
   await title('从选中处朗读').click();
   await page.waitForFunction(() => window.spoken[0]?.includes('海上明月海上明月'));
   assert.equal(await page.getByRole('group', { name: 'PDF 选文操作' }).count(), 0);
@@ -294,7 +295,7 @@ try {
     r.every((v, i) => Math.abs(v - [0.15, 0.2, 0.55, 0.8][i]) < 0.015),
     region.cfi,
   );
-  await pdfTool(page, '笔记与批注');
+  await pdfTool(page, '笔记与想法');
   await page.waitForFunction(() => document.querySelector('aside img[alt*="框选区域"]')?.naturalWidth > 0);
   await snap('notes');
   await button('关闭 PDF 面板').click();
@@ -610,7 +611,7 @@ try {
   await delay(800);
   await page.reload();
   await page.locator('[data-pdf-page="3"] canvas').waitFor();
-  await pdfTool(page, '搜索');
+  await pdfTool(page, '书内搜索');
   await page.getByLabel('书内关键词').fill('校正稿');
   await page.locator('aside form button').click();
   await page.locator('aside button').filter({ hasText: '校正稿海棠' }).click();
@@ -645,12 +646,12 @@ try {
   await pdfTool(page, '朗读');
   console.log('PASS empty correction falls back to native content with sentence highlight');
   await page.setViewportSize({ width: 1180, height: 800 });
-  await pdfTool(page, '切换单页/双页/连续滚动');
+  await setPdfLayout(page, 'double');
   await page.locator('[data-pdf-page="3"] canvas').waitFor();
   await page.locator('[data-pdf-page="2"] [data-main-rotation="90"] span').first().waitFor();
   await snap('spread');
   console.log('PASS region deep link, wide facing pages');
-  await pdfTool(page, '切换单页/双页/连续滚动');
+  await setPdfLayout(page, 'scroll');
   // Wait for a confirmed cloud save, not a fixed delay after mounting a
   // nearby canvas in the virtualized continuous reader.
   const progress = page.waitForResponse(
@@ -808,7 +809,7 @@ try {
     assert.equal(await copyGuard(), true);
     await snap('protected-menu');
     await title('更多').click();
-    await title('摘录分享卡').click();
+    await title('摘录卡').click();
     await button('下载 PNG').waitFor();
     assert.equal(await button('复制摘录文本').count(), 0);
     await snap('protected-card');
@@ -879,8 +880,9 @@ try {
     await button('返回阅读').click();
     await button('关闭 PDF 面板').click();
     await pinPdfToolbar(page);
-    const layout = '切换单页/双页/连续滚动';
-    await button('页面布局 · 单页').waitFor();
+    await pdfTool(page, '阅读设置');
+    const layout = page.locator('[data-pdf-tool="layout"]');
+    assert.equal(await layout.inputValue(), 'single');
     const spreadSaved = page.waitForResponse(
       (r) =>
         r.url().includes('/preferences?sha=') &&
@@ -888,9 +890,10 @@ try {
         r.request().postDataJSON().patch?.viewMode === 'facingPages' &&
         r.ok(),
     );
-    await pdfTool(page, layout);
+    await layout.selectOption('double');
     await spreadSaved;
-    await button('页面布局 · 双页').waitFor();
+    assert.equal(await layout.inputValue(), 'double');
+    await button('关闭 PDF 面板').click();
     const recorded = page.waitForResponse(
       (r) =>
         r.url().endsWith('/progress') &&
@@ -901,7 +904,7 @@ try {
     await jump(42);
     await recorded;
     await pdfTool(page, '放大');
-    const scale = await title('切换适宽/适页').innerText();
+    const scale = await title('恢复原始比例').innerText();
     assert.match(scale, /^\d+%$/);
     const moves = [];
     page.on('request', (r) => {
@@ -938,7 +941,7 @@ try {
     await page.locator('[data-pdf-page="42"] canvas').waitFor();
     await page.locator('[data-pdf-page="43"] canvas').waitFor();
     assert.equal(await page.getByLabel('跳转页码').inputValue(), '42');
-    assert.equal(await title('切换适宽/适页').innerText(), scale);
+    assert.equal(await title('恢复原始比例').innerText(), scale);
     assert(moves.every((position) => position === 'epubcfi(/6/84)'));
     await snap('proof-reading-return');
     console.log(

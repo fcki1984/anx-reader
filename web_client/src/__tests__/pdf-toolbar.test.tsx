@@ -1,48 +1,45 @@
 import { it, expect, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { PdfExtraTools, PdfToolbar, pdfToolbarPlan } from '../reader/PdfToolbar';
+import { manualPdfZoom, PdfToolbar, PdfZoomControls } from '../reader/PdfToolbar';
 import { paperMatrix } from '../reader/PdfPaper';
 
-const order = ['zoomOut', 'fit', 'zoomIn', 'layout', 'filter', 'region', 'rotate', 'tts',
-  'ocr', 'ai', 'notes', 'search', 'display', 'thumbs', 'compare', 'toc'] as const;
+const order = ['compare', 'ocr', 'region', 'search', 'ai', 'notes', 'tts', 'display', 'toc'] as const;
 
-it('reserves readable targets for the actual pane width including history, warning and more', () => {
-  for (const width of [280, 300, 320, 357, 390, 416, 480, 569, 720, 780, 1023, 1024, 1100, 1440]) {
-    for (const history of [true, false]) for (const warning of [true, false]) {
-      const plan = pdfToolbarPlan(width, history, warning);
-      const visible = [...plan.top, ...plan.bottom];
-      const leading = history ? 3 : 1;
-      const trailing = warning ? 2 : 1;
-      expect((plan.top.length + leading + (plan.twoRows ? 0 : trailing)) * 44 + 8).toBeLessThanOrEqual(width);
-      if (plan.twoRows) expect((plan.bottom.length + trailing) * 44 + 8).toBeLessThanOrEqual(width);
-      expect(visible).toEqual(order.filter((id) => !plan.extra.includes(id)));
-      expect(visible).toEqual(expect.arrayContaining(['zoomOut', 'fit', 'zoomIn', 'ocr', 'search', 'toc']));
-      if (width >= 520) expect(visible).toEqual(order);
-    }
-  }
+it('keeps the ten EPUB positions in DOM order including history, OCR, region mode and more', () => {
+  const noop = () => {};
+  const actions = { compare: noop, ocr: noop, region: noop, search: noop, ai: noop, notes: noop,
+    tts: noop, display: noop, toc: noop };
+  const host = document.createElement('div');
+  host.innerHTML = renderToStaticMarkup(
+    <PdfToolbar actions={actions} title={'Long'.repeat(100)} page={3} total={21}
+      panel="ocr" region={false} speech={false}
+      history={{ back: true, forward: true, go: vi.fn() }} exit={{ label: '返回', leave: vi.fn() }}
+      more={<button title="更多阅读操作" />} />,
+  );
+  expect([...host.querySelectorAll<HTMLElement>('[data-pdf-tool]')].map(b => b.dataset.pdfTool)).toEqual(order);
+  expect([...host.querySelectorAll('button')].map(b => b.title)).toEqual([
+    '返回', '书内后退', '书内前进', '并排阅读', '识别与校正', '框选批注', '书内搜索',
+    '书内 AI 对话', '笔记与想法', '朗读', '阅读设置', '目录与书签', '更多阅读操作',
+  ]);
+  expect(host.querySelector('[data-pdf-tool="ocr"]')?.getAttribute('aria-expanded')).toBe('true');
+  expect(host.querySelector('[data-pdf-tool="region"]')?.getAttribute('aria-pressed')).toBe('false');
+  expect(host.querySelector('[data-pdf-tool="tts"]')?.getAttribute('aria-pressed')).toBe('false');
+  expect(host.querySelector('[data-pdf-tool="compare"]')?.hasAttribute('aria-expanded')).toBe(false);
+  expect(host.querySelector('[data-pdf-tool="compare"] svg')?.classList.contains('lucide-columns2')).toBe(true);
 });
 
-it('renders toolbar buttons in focus order and moves only overflow tools into more', () => {
-  for (const width of [320, 1360]) {
-    const plan = pdfToolbarPlan(width, true, false);
-    const props = { plan, actions: Object.fromEntries(order.map(id => [id, () => undefined])) as Record<typeof order[number], () => void>,
-      panel: 'ocr', region: false, speech: false, prefs: { fit: 'fit-page', zoom: 1.2, layout: 'double', tone: 'theme' } };
-    const host = document.createElement('div');
-    host.innerHTML = renderToStaticMarkup(
-      <>
-        <PdfToolbar {...props} title={'Long'.repeat(100)} page={3} total={21}
-          history={{ back: true, forward: true, go: vi.fn() }} exit={{ label: '返回', leave: vi.fn() }}
-          more={<button title="更多阅读操作" />} />
-        <PdfExtraTools {...props} close={vi.fn()} />
-      </>,
-    );
-    const keys = (selector: string) => [...host.querySelectorAll<HTMLElement>(selector + ' [data-pdf-tool]')].map(b => b.dataset.pdfTool);
-    expect(keys('header')).toEqual([...plan.top, ...plan.bottom]);
-    expect(keys('.anx-pdf-extra')).toEqual(plan.extra);
-    expect(host.querySelector('header [data-pdf-tool="ocr"]')?.getAttribute('aria-expanded')).toBe('true');
-    expect(host.querySelector('header [title*="书签"]')).toBeNull();
-    expect([...host.querySelectorAll<HTMLButtonElement>('header button')].at(-1)?.title).toBe('更多阅读操作');
-  }
+it('keeps the real PDF scale separate from fit mode and changes zoom by ten percentage points', () => {
+  const host = document.createElement('div');
+  host.innerHTML = renderToStaticMarkup(<PdfZoomControls zoom={0.363} fit="fit-width" change={vi.fn()} />);
+  expect([...host.querySelectorAll('button')].map(b => b.title)).toEqual(['缩小', '恢复原始比例', '放大', '适宽', '适页']);
+  expect(host.querySelector('[aria-pressed=true]')?.textContent).toBe('适宽');
+  expect(host.querySelector('[title="恢复原始比例"]')?.textContent).toBe('36%');
+  expect(manualPdfZoom(.363, .1)).toEqual({ zoom: .46, fit: 'manual' });
+  expect(manualPdfZoom(.152, -.1).zoom).toBe(.1);
+  expect(manualPdfZoom(2.952, .1).zoom).toBe(3);
+  host.innerHTML = renderToStaticMarkup(<PdfZoomControls zoom={3} fit="manual" change={vi.fn()} reference />);
+  expect(host.querySelector('[title="参考页放大"]')?.hasAttribute('disabled')).toBe(true);
+  expect(host.querySelector('[aria-pressed=true]')).toBeNull();
 });
 
 it('maps neutral shades from the exact selected ink to the exact paper in sRGB', () => {

@@ -285,6 +285,86 @@ void _checkContinuation(String protocol, Json body, int previous) {
 }
 
 void main() {
+  for (final missing in [false, true]) {
+    test('Responses counts repeated usage once per request (missing=$missing)',
+        () async {
+      final requests = <Json>[];
+      final client = MockClient((req) async {
+        requests.add(jsonDecode(utf8.decode(req.bodyBytes)));
+        final first = requests.length == 1;
+        final counters = {
+          'input_tokens': first ? 100 : 160,
+          'output_tokens': first ? 10 : 20,
+          'total_tokens': first ? 110 : 180,
+          if (first || !missing)
+            'input_tokens_details': {'cached_tokens': first ? 0 : 100},
+          if (first || !missing)
+            'output_tokens_details': {'reasoning_tokens': first ? 0 : 7},
+        };
+        final response = [
+          {
+            'type': 'response.in_progress',
+            'response': {
+              'usage': {'input_tokens': 90, 'output_tokens': 1}
+            }
+          },
+          {
+            'type': 'response.in_progress',
+            'response': {'usage': counters}
+          },
+          {
+            'type': 'response.completed',
+            'response': {
+              'usage': counters,
+              'output': [
+                if (first)
+                  _responseCall(1)
+                else
+                  {
+                    'type': 'message',
+                    'role': 'assistant',
+                    'content': [
+                      {'type': 'output_text', 'text': 'answer'}
+                    ]
+                  }
+              ],
+            }
+          }
+        ];
+        return http.Response(response.map(_data).join(), 200,
+            headers: _headers);
+      });
+      addTearDown(client.close);
+      final usage = ModelUsage();
+      final answer = StringBuffer();
+      await streamModel(client,
+          provider: _provider('responses'),
+          systemPrompt: 'stable',
+          messages: _messages,
+          turnContext: 'only-this-turn',
+          chatTurn: true,
+          usage: usage,
+          tools: {
+            'search_book':
+                ReaderTool('search', 'query', (_) async => {'result': 42})
+          },
+          onDelta: answer.write);
+      expect(answer.toString(), 'answer');
+      expect(requests, hasLength(2));
+      expect((requests.last['input'] as List).take(3), requests.first['input']);
+      final totals = usage.totals;
+      expect(totals['inputTokens'], 260);
+      expect(totals['outputTokens'], 30);
+      expect(totals['totalTokens'], 290);
+      expect(totals['cacheReadTokens'], missing ? null : 100);
+      expect(totals['reasoningTokens'], missing ? null : 7);
+      expect(totals['firstCacheReadTokens'], 0);
+      expect(totals['lastInputTokens'], 160);
+      expect(totals['requests'].first['reasoningTokens'], 0);
+      expect(totals['requestCount'], 2);
+    });
+  }
+
   for (final protocol in _protocols) {
     for (final rounds in [0, 1, 2]) {
       test(

@@ -27,7 +27,7 @@ export async function checkPdfPaper({ page, url, out, submit }) {
   const canvas = page.locator('[data-pdf-page="1"] canvas');
   await canvas.waitFor();
   await revealReaderToolbar(page);
-  await page.getByTitle('切换适宽/适页', { exact: true }).click();
+  await page.getByTitle('适页', { exact: true }).click();
   await page.waitForFunction(() => {
     const canvas = document.querySelector('[data-pdf-page="1"] canvas');
     if (!canvas || canvas.height > window.innerHeight || canvas.height < 500) return false;
@@ -87,7 +87,8 @@ export async function checkPdfPaper({ page, url, out, submit }) {
   await appearance({ eInkMode: false, trueDarkMode: false, themeColor: 0xff934330 });
   await samples('pdf-palette', '#2B1C19', '#F4DDD3');
   await revealReaderToolbar(page);
-  await page.locator('[data-pdf-tool="filter"]').click();
-  await page.locator('[data-pdf-tool="filter"][aria-label$="原色"]').waitFor();
+  await page.getByTitle('阅读设置', { exact: true }).click();
+  await page.locator('[data-pdf-tool="filter"]').selectOption('normal');
+  await page.getByRole('button', { name: '关闭 PDF 面板' }).click();
   await samples('pdf-original', '#2B1C19', '#F4DDD3', true);
 }

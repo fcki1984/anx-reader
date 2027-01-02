@@ -1,7 +1,7 @@
 {
   "name": "anx-reader-web",
   "private": true,
-  "version": "2.2.0",
+  "version": "2.2.1",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
@@ -13,6 +13,7 @@
   "dependencies": {
     "@material/material-color-utilities": "0.3.0",
     "@tanstack/react-query": "^5.66.0",
+    "lowlight": "3.3.0",
     "lucide-react": "^0.475.0",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.0.0",

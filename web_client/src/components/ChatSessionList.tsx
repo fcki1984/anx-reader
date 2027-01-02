@@ -1,19 +1,26 @@
 import { chatMatches, chatParams, type ChatTarget } from './conversationSearch';
 import { firstAlert, running, turnLabel, useAiTurns, viewTurn } from '../api/aiTurns';
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { Bell, ChevronDown, Copy, Download, Pin, Search } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import {
+  Archive, ArchiveRestore, Bell, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, Copy,
+  Download, Ellipsis, GitBranch, LoaderCircle, Pin, PinOff, Search, Trash2, X,
+} from 'lucide-react';
+import { rememberConversation } from '../reader/readerReturn';
+import { readable } from '../utils/shelf';
+import './history-actions.css';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { deleteChatDrafts } from '../api/useChatDraft';
 import { api, libraryStorageKey } from '../api/client';
 import { visibleMessages } from '../api/context';
 import type { AiChatMessage, AiSession, AiTurn, CloudBook, CloudNote, CloudServicesConfig } from '../api/types';
 import { triggerDownload } from '../reader/locators';
 import { SessionDetails } from './ConversationDetails';
+import { notify } from './Notifications';
 import { chatMarkdown, chatTags, SessionManagement, taggedChats } from './SessionManagement';
 
 type SessionFilter = 'all' | 'pinned' | 'book' | 'archived';
-type BookLabel = Pick<CloudBook, 'bookKey' | 'title'> & Partial<Pick<CloudBook, 'author'>>;
+type BookLabel = CloudBook | (Pick<CloudBook, 'bookKey' | 'title'> & { author?: string });
 
 export function SessionExports({
   session,
@@ -21,7 +28,9 @@ export function SessionExports({
   book,
   disabled,
   onStatus,
+  inMenu = false,
 }: {
+  inMenu?: boolean;
   session: AiSession;
   path: AiChatMessage[];
   book?: BookLabel;
@@ -47,7 +56,7 @@ export function SessionExports({
         disabled={disabled}
       >
         <Download size={13} />
-        导出当前分支
+        {inMenu ? '导出 Markdown' : '导出当前分支'}
       </button>
       <button
         type="button"
@@ -63,16 +72,16 @@ export function SessionExports({
         }}
       >
         <Copy size={13} />
-        复制分支文本
+        {inMenu ? '复制当前分支' : '复制分支文本'}
       </button>
     </>
   );
 }
 
-function chapters(session: AiSession) {
+function chapters(path: AiChatMessage[]) {
   return [
     ...new Set(
-      session.messages.flatMap((m) =>
+      path.flatMap((m) =>
         m.internal || m.role === 'system'
           ? []
           : (m.citations?.map((c) => c.chapter?.trim()).filter(Boolean) ?? []),
@@ -174,7 +183,9 @@ export function ChatSessionList({
   onSelect,
   onRemoved,
   onUpdated,
+  onArchiveActive,
 }: {
+  onArchiveActive?: (id: string) => void;
   history: UseQueryResult<{ sessions: AiSession[] }>;
   books: BookLabel[];
   scopedBookKey?: string;
@@ -198,8 +209,10 @@ export function ChatSessionList({
   const [searchText, setSearchText] = useState('');
   const [filterBookKey, setFilterBookKey] = useState('');
   const [tagFilter, setTagFilter] = useState('');
-  const [status, setStatus] = useState('');
-  const [expanded, setExpanded] = useState('');
+  const [undo, setUndo] = useState<{ run: () => void }>();
+  const currentId = useRef(activeSessionId);
+  useLayoutEffect(() => { currentId.current = activeSessionId; }, [activeSessionId]);
+  const [expanded, setExpanded] = useState<{ id: string; anchor: HTMLButtonElement }>();
   const bookMap = useMemo(() => new Map(books.map((b) => [b.bookKey, b])), [books]);
   const scopedBook = scopedBookKey !== undefined;
   const inScope = (s: AiSession) => !scopedBook || (s.bookKey === scopedBookKey && !s.archived);
@@ -236,6 +249,23 @@ export function ChatSessionList({
     if (library !== libraryStorageKey('chat-maintenance') || !inScope(s))
       throw new Error('书库或会话已切换，请重新打开。');
   };
+  const showUndo = (text: string, action: () => Promise<unknown>, inline = false) => {
+    const run = async () => {
+      if (library !== libraryStorageKey('chat-maintenance')) return;
+      setUndo(undefined);
+      try {
+        await action();
+        if (library === libraryStorageKey('chat-maintenance')) notify('已撤销。');
+      } catch {
+        if (library === libraryStorageKey('chat-maintenance')) notify('未能确认撤销结果，请核对会话列表。');
+      } finally {
+        if (library === libraryStorageKey('chat-maintenance')) refresh();
+      }
+    };
+    // A native reader dialog sits above page notices. Keep its action inside.
+    if (inline) setUndo({ run });
+    else notify(text, { label: '撤销', onClick: run });
+  };
   const save = useMutation({
     networkMode: 'always',
     mutationFn: (s: AiSession) => {
@@ -253,8 +283,12 @@ export function ChatSessionList({
       check(s);
       return api.deleteAiSession(s.id, s.revision ?? 0);
     },
-    onSuccess: (_, s) => {
-      if (library === libraryStorageKey('chat-maintenance')) onRemoved([s.id]);
+    onSuccess: (result, s) => {
+      if (library !== libraryStorageKey('chat-maintenance')) return;
+      const receipt = result.undo;
+      if (receipt) showUndo('会话已删除。', () => api.undoSessionDeletion(s.id, result.seq, receipt),
+        scopedBook && currentId.current !== s.id);
+      onRemoved([s.id]);
     },
     onSettled: refresh,
   });
@@ -333,9 +367,9 @@ export function ChatSessionList({
             未确认修改，请刷新列表后核对。
           </p>
         )}
-        {status && (
+        {undo && (
           <p role="status" className="text-xs">
-            {status}
+            会话已删除。<button type="button" className="underline" onClick={undo.run}>撤销</button>
           </p>
         )}
       </div>
@@ -349,131 +383,105 @@ export function ChatSessionList({
           '正在读取对话…'
         ) : filteredSessions.length === 0 ? (
           <div className="px-2 py-8 text-center text-[12.5px] opacity-60">
-            暂无匹配对话{!management && !scopedBook && '，点击「新对话」开始提问'}
+            暂无匹配对话{!management && !scopedBook && '，点击「新会话」开始提问'}
           </div>
         ) : (
           filteredSessions.map((s) => {
             const turn = firstAlert(alerts.filter(t => t.sessionId === s.id));
             const active = s.id === activeSessionId;
             const book = s.bookKey ? bookMap.get(s.bookKey) : undefined;
-            const title = s.customTitle || s.title || '新对话';
+            const title = s.customTitle || s.title || '新会话';
             const stale = active && !!scopedBook && activeRevision !== s.revision;
             const disabled = !!s.readOnly || !!s.replying || (active && busy) || mutating || stale;
-            const pin = s.pinned ? '取消置顶' : '置顶';
-            const removeSession = () => {
-              if (window.confirm('删除这条对话及其所有分支？其他已连接的设备也会移除它。')) remove.mutate(s);
-            };
+            const open = expanded?.id === s.id && expanded.anchor.isConnected;
+            const close = () => setExpanded((item) => item?.id === s.id ? undefined : item);
             return (
-              <div
-                key={s.id}
-                data-chat-session={s.id}
-                onClick={() => {
-                  const target = targets.get(s.id);
-                  if (target) onSelect(s, target);
-                  else onSelect(s);
-                }}
-                className="group cursor-pointer rounded-xl border px-3 py-2.5 transition-colors"
-                style={{
-                  backgroundColor: active ? 'var(--anx-primary-container)' : 'var(--anx-surface)',
-                  borderColor: active ? 'var(--anx-primary)' : 'var(--anx-outline-variant)',
-                }}
-              >
-                <div className="flex items-center justify-between gap-1.5">
+              <div key={s.id} data-chat-session={s.id}>
+                <div className="anx-history-row" data-current={active}>
                   <button
                     type="button"
-                    aria-current={active}
-                    className="line-clamp-1 min-w-0 text-left font-medium text-[13px] [overflow-wrap:anywhere]"
-                  >
-                    {s.pinned && <Pin size={11} className="mr-1 inline" />}
-                    {title}
-                  </button>
-                  {turn && <button type="button" className="ml-auto shrink-0 text-xs text-[var(--anx-primary)]"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      void viewTurn(client, turn.submissionId);
-                    }}>{turnLabel(turn)}</button>}
-                  <button
-                    type="button"
-                    className="min-h-8 shrink-0 rounded px-2 text-xs underline"
-                    aria-label={'管理会话 ' + title}
-                    aria-expanded={expanded === s.id}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setStatus('');
-                      setExpanded(expanded === s.id ? '' : s.id);
+                    className="anx-history-title"
+                    aria-current={active || undefined}
+                    title={title}
+                    onClick={() => {
+                      const target = targets.get(s.id);
+                      if (target) onSelect(s, target);
+                      else onSelect(s);
                     }}
                   >
-                    {expanded === s.id ? '收起' : '更多'}
+                    <span className="truncate">{title}</span>
                   </button>
-                </div>
-                <div className="mt-1 flex items-center justify-between gap-2 text-[11px] opacity-70">
-                  <span className="truncate">
-                    {scopedBook
-                      ? chapters(s).join(' · ') ||
-                        s.messages.find((m) => m.role === 'user' && !m.internal)?.content
-                      : book
-                        ? `《${book.title}》`
-                        : '自由对话'}
-                  </span>
-                  <span className="truncate">
-                    {chatTags(s).join(' · ') || s.messages.filter((m) => !m.internal).length + ' 条'}
-                  </span>
+                  {turn && (
+                    <button
+                      type="button"
+                      className="anx-history-alert"
+                      aria-label={turnLabel(turn)}
+                      title={turnLabel(turn)}
+                      onClick={() => void viewTurn(client, turn.submissionId)}
+                    >
+                      {running(turn)
+                        ? <LoaderCircle className="motion-safe:animate-spin" size={14} />
+                        : <span className="anx-unread-dot" />}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="anx-history-more"
+                    aria-label={'管理会话 ' + title}
+                    title="更多"
+                    aria-expanded={!!open}
+                    aria-haspopup="dialog"
+                    onClick={(event) => {
+                      if (!mutating) {
+                        save.reset();
+                        remove.reset();
+                      }
+                      setExpanded({ id: s.id, anchor: event.currentTarget });
+                    }}
+                  >
+                    <Ellipsis size={18} />
+                  </button>
                 </div>
                 {targets.has(s.id) && (
                   <SessionMatches key={searchText} session={s} query={searchText}
                     select={(target) => onSelect(s, target)} />
                 )}
-                {expanded === s.id && (
-                  <div
-                    className="mt-2 flex cursor-default flex-wrap items-center gap-x-3 gap-y-2 text-sm [&>button]:min-h-9"
-                    onClick={(event) => event.stopPropagation()}
+                {open && (
+                  <HistoryActions
+                    anchor={expanded.anchor}
+                    session={s}
+                    title={title}
+                    book={book}
+                    scoped={scopedBook}
+                    tip={active ? tip ?? s.activeTip : s.activeTip}
+                    disabled={disabled}
+                    stale={stale}
+                    failed={save.isError || remove.isError}
+                    onClose={close}
+                    onChoose={(target) => { close(); onSelect(s, target); }}
+                    onPin={() => save.mutate({ ...s, pinned: !s.pinned })}
+                    onArchive={() => save.mutate({ ...s, archived: !s.archived }, {
+                      onSuccess: ({ session }) => {
+                        if (library !== libraryStorageKey('chat-maintenance')) return;
+                        close();
+                        showUndo(s.archived ? '已取消归档。' : '会话已归档。',
+                          () => api.upsertAiSession(s.id, { ...session, archived: !!s.archived }));
+                        if (active && !s.archived) onArchiveActive?.(s.id);
+                      },
+                    })}
+                    onDelete={() => remove.mutate(s, { onSuccess: close })}
                   >
-                    {stale && <small role="alert">会话已更新，请点击标题重新打开。</small>}
-                    <button
-                      type="button"
-                      disabled={disabled}
-                      onClick={() => save.mutate({ ...s, pinned: !s.pinned })}
-                    >
-                      {pin}
-                    </button>
-                    {!scopedBook && (
-                      <button
-                        type="button"
-                        disabled={disabled}
-                        onClick={() => save.mutate({ ...s, archived: !s.archived })}
-                      >
-                        {s.archived ? '取消归档' : '归档'}
-                      </button>
-                    )}
-                    {(scopedBook || management) && (
-                      <SessionDetails
-                        session={s}
-                        config={config}
-                        tip={active ? (tip ?? s.activeTip) : s.activeTip}
-                        pinnedLabels={active ? (pinnedLabels ?? []) : []}
-                        disabled={busy || stale || mutating}
-                        onSave={(next) => save.mutateAsync(next)}
-                        onRevision={(seq) => onUpdated?.(s, seq)}
-                      />
-                    )}
-                    <button
-                      type="button"
-                      disabled={disabled}
-                      className="text-red-600"
-                      onClick={removeSession}
-                    >
-                      删除
-                    </button>
-                    {(scopedBook || management) && (
-                      <SessionExports
-                        session={s}
-                        book={book}
-                        path={visibleMessages(s.messages, active ? tip : s.activeTip)}
-                        disabled={stale || busy}
-                        onStatus={setStatus}
-                      />
-                    )}
-                  </div>
+                    <SessionDetails
+                      session={s}
+                      config={config}
+                      tip={active ? (tip ?? s.activeTip) : s.activeTip}
+                      pinnedLabels={active ? (pinnedLabels ?? []) : []}
+                      disabled={stale || mutating || (active && busy)}
+                      onSave={(next) => save.mutateAsync(next)}
+                      onRevision={(seq) => onUpdated?.(s, seq)}
+                      inMenu
+                    />
+                  </HistoryActions>
                 )}
               </div>
             );
@@ -481,6 +489,165 @@ export function ChatSessionList({
         )}
       </div>
     </>
+  );
+}
+
+function ContinueInBook({ book, session, answer }: { book: CloudBook; session: AiSession; answer?: string }) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  if (!book.fileSha256 || !readable(book) || book.format.toLowerCase() === 'cbz' || session.archived) return null;
+  return (
+    <button type="button" onClick={() => {
+      const aiPage = rememberConversation(location.key, book.bookKey, session.id, answer);
+      navigate('/read/' + encodeURIComponent(book.bookKey) + '?sha=' + encodeURIComponent(book.fileSha256!), {
+        state: { aiPage },
+      });
+    }}>
+      <BookOpen />回到书中继续
+    </button>
+  );
+}
+
+function HistoryActions({
+  anchor, session, title, book, scoped, tip, disabled, stale, failed, children,
+  onChoose, onClose, onPin, onArchive, onDelete,
+}: {
+  anchor: HTMLButtonElement;
+  session: AiSession;
+  title: string;
+  book?: BookLabel;
+  scoped: boolean;
+  tip?: number;
+  disabled: boolean;
+  stale: boolean;
+  failed: boolean;
+  children: ReactNode;
+  onChoose: (target: ChatTarget) => void;
+  onClose: () => void;
+  onPin: () => void;
+  onArchive: () => void;
+  onDelete: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [page, setPage] = useState<'' | '切换分支' | '复制与导出' | '删除这条会话？'>('');
+  const [notice, setNotice] = useState('');
+  const path = visibleMessages(session.messages, tip);
+  const labels = chatTags(session);
+  const chapter = chapters(path).join(' · ');
+  const origin = book ? '《' + book.title + '》' : session.bookKey ? '关联书籍暂不可用'
+    : session.scope === 'library' ? '全库对话' : '自由对话';
+  useLayoutEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    const position = () => {
+      const rect = anchor.getBoundingClientRect();
+      if (innerWidth <= 600) {
+        el.style.removeProperty('left');
+        el.style.removeProperty('top');
+        return;
+      }
+      const width = el.offsetWidth;
+      const left = rect.right + width + 16 <= innerWidth ? rect.right + 6 : rect.right - width;
+      el.style.left = Math.max(10, Math.min(innerWidth - width - 10, left)) + 'px';
+      el.style.top = Math.max(10, Math.min(innerHeight - el.offsetHeight - 10, rect.top - 6)) + 'px';
+    };
+    position();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(position);
+    observer?.observe(el);
+    window.addEventListener('resize', position);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', position);
+      el.close();
+    };
+  }, [anchor]);
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.scrollTop = 0;
+    element.querySelector<HTMLButtonElement>('header button')?.focus({ preventScroll: true });
+    setNotice('');
+  }, [page]);
+  return (
+    <dialog
+      className="anx-history-actions"
+      ref={dialog}
+      aria-label={page || '更多操作'}
+      onCancel={(event) => {
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (page) setPage('');
+        else onClose();
+      }}
+      onClick={(event) => {
+        if (event.target !== event.currentTarget) return;
+        const bounds = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < bounds.left || event.clientX > bounds.right ||
+            event.clientY < bounds.top || event.clientY > bounds.bottom) onClose();
+      }}
+    >
+      <header>
+        {page && <button type="button" aria-label="返回更多" onClick={() => setPage('')}><ChevronLeft /></button>}
+        <strong className="min-w-0 flex-1 truncate" title={title}>{page || title}</strong>
+        <button type="button" aria-label="关闭更多" onClick={onClose}><X /></button>
+      </header>
+      {page === '' && <>
+        <div className="anx-history-meta">
+          <span>{origin}{chapter && ' · ' + chapter} · {path.filter(m => m.role === 'user').length} 轮</span>
+          {!!labels.length && <span>{labels.map(tag => '#' + tag).join('　')}</span>}
+        </div>
+        <hr />
+        {!scoped && book && 'format' in book && (
+          <ContinueInBook book={book} session={session} answer={path.at(-1)?.id} />
+        )}
+        <button type="button" disabled={disabled} onClick={onPin}>
+          {session.pinned ? <PinOff /> : <Pin />}{session.pinned ? '取消置顶' : '置顶'}
+        </button>
+        {children}
+        {(session.leaves?.length ?? 0) > 1 && (
+          <button type="button" onClick={() => setPage('切换分支')}>
+            <GitBranch />切换分支<ChevronRight className="ml-auto" />
+          </button>
+        )}
+        <button type="button" onClick={() => setPage('复制与导出')}>
+          <Download />复制与导出<ChevronRight className="ml-auto" />
+        </button>
+        <hr />
+        {!scoped && (
+          <button type="button" disabled={disabled} onClick={onArchive}>
+            {session.archived ? <ArchiveRestore /> : <Archive />}{session.archived ? '取消归档' : '归档'}
+          </button>
+        )}
+        <button type="button" className="anx-history-danger" disabled={disabled} onClick={() => setPage('删除这条会话？')}>
+          <Trash2 />删除
+        </button>
+      </>}
+      {page === '切换分支' && session.leaves?.map((index, i) => {
+        const last = visibleMessages(session.messages, index).at(-1);
+        return last && <button
+          key={index}
+          type="button"
+          aria-current={index === (tip ?? session.messages.length - 1) || undefined}
+          onClick={() => onChoose({ messageId: last.id, answerId: last.id })}
+        >
+          {index === (tip ?? session.messages.length - 1) ? <Check /> : <GitBranch />}
+          <span className="line-clamp-2">分支 {i + 1} · {last.content || '附图或工具记录'}</span>
+        </button>;
+      })}
+      {page === '复制与导出' && (
+        <SessionExports session={session} book={book} path={path} disabled={stale} onStatus={setNotice} inMenu />
+      )}
+      {page === '删除这条会话？' && <>
+        <p>「{title}」及其所有分支将从本库删除，其他已连接设备也会同步删除。撤销可恢复会话和分支，不恢复草稿和待批准操作。</p>
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={() => setPage('')}>取消</button>
+          <button type="button" disabled={disabled} className="anx-history-danger" onClick={onDelete}>删除会话</button>
+        </div>
+      </>}
+      {notice && <p role="status">{notice}</p>}
+      {stale && <p role="alert">会话已更新，请点击标题重新打开。</p>}
+      {failed && <p role="alert">未确认修改，请刷新列表后核对。</p>}
+    </dialog>
   );
 }
 

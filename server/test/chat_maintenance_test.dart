@@ -119,6 +119,47 @@ void main() {
     await dir.delete(recursive: true);
   });
 
+  test('undo restores the original branches once without clearing a deletion tombstone', () async {
+    final originalThread = await save('undo-branch', {
+      'customTitle': '摘记', 'pinned': true, 'customTags': ['甲'],
+      'messages': messages.take(2).toList(),
+    });
+    final edited = await save('undo-branch', {
+      ...originalThread,
+      'editMessageId': 'q', 'continueFrom': 1,
+      'messages': [
+        ...originalThread['messages'],
+        {'id': 'alt', 'role': 'user', 'content': '另一种问法'}
+      ],
+    });
+    final s = await save('undo-branch', {...edited, 'activeTip': 1});
+    expect(s['leaves'], [1, 2]);
+    expect(s['activeTip'], 1);
+    final result = await ok('DELETE', 'ai/sessions/undo-branch?revision=${s['revision']}');
+    expect(await list(), isEmpty);
+    const route = 'ai/sessions/undo-branch/undo-delete';
+    final args = {'seq': result['seq'], 'undo': result['undo']};
+    expect((await call('POST', route, {...args, 'seq': -1})).statusCode, 409);
+    expect((await call('POST', route, {...args, 'undo': 'other'})).statusCode, 409);
+    final original = headers['authorization']!;
+    final peer = await app.auth.issueDeviceToken(deviceName: 'peer', platform: 'web');
+    headers['authorization'] = 'Bearer ${peer.token}';
+    expect((await call('POST', route, args)).statusCode, 409);
+    headers['authorization'] = original;
+    final results = await Future.wait([call('POST', route, args), call('POST', route, args)]);
+    expect(results.map((r) => r.statusCode), unorderedEquals([200, 409]));
+    final restored = (await list()).single;
+    expect(restored['id'], isNot('undo-branch'));
+    for (final k in ['customTitle','customTags','pinned','leaves','activeTip','createdAtMs']) {
+      expect(restored[k], s[k], reason: k);
+    }
+    expect(restored['leaves'], [1, 2]);
+    expect(restored['messages'].map((m) => m['content']), s['messages'].map((m) => m['content']));
+    expect(app.db.getAiHistoryBundle()['tombstones'], contains('undo-branch'));
+    expect((await call('PUT', 'ai/sessions/undo-branch', s)).statusCode, 409);
+    expect(seen, isEmpty);
+  });
+
   for (final full in [false, true]) {
     test(
         'confirmed manual renaming respects the page’s disclosed scope ($full)',

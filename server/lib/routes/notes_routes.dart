@@ -286,7 +286,7 @@ class NotesRoutes {
         styleHlc: hlc,
         readerNote: isThought || readerNote != null ? (readerNote ?? '') : null,
         readerNoteHlc: hlc,
-        createTimeIso: existing?.record.createTimeIso ?? nowIso,
+        createTimeIso: existing?.record.createTimeIso ?? existing?.record.updateTimeIso ?? nowIso,
         updateTimeIso: nowIso,
         isDeleted: false,
         deleteHlc: hlc,
@@ -316,48 +316,6 @@ class NotesRoutes {
       ),
     );
     return (seq, saved);
-  }
-
-  // Check the entire observed branch under the same lock as the root edit.
-  // A new reply, even several levels down, must be reviewed before deletion.
-  void _removeReplies(
-      CloudNoteRow root, Object? expected, String device, String now) {
-    final rec = root.record;
-    if (!rec.isThought) return;
-    if (rec.versions?.pending == true || rec.isDeleted)
-      throw const NoteWriteConflict();
-    final branch = expected is Map ? expected : const {};
-    final all = db
-        .listNotes(bookKey: rec.bookKey)
-        .where((row) =>
-            row.record.isThought &&
-            row.record.cfi == rec.cfi &&
-            row.record.noteKey != rec.noteKey)
-        .toList();
-    final ids = <String>{if (rec.thoughtId != null) rec.thoughtId!};
-    final remove = <CloudNoteRow>[];
-    while (true) {
-      final next =
-          all.where((row) => ids.contains(row.record.replyTo)).toList();
-      if (next.isEmpty) break;
-      for (final n in next) {
-        if (n.record.versions?.pending == true ||
-            branch[n.record.noteKey] != n.serverSeq)
-          throw const NoteWriteConflict();
-        all.remove(n);
-        if (n.record.thoughtId != null) ids.add(n.record.thoughtId!);
-        remove.add(n);
-      }
-    }
-    if (branch.length != remove.length) throw const NoteWriteConflict();
-    for (final n in remove) {
-      final stamp = db.nextServerHlc(nodeId: device, observe: n.record.maxHlc);
-      db.upsertMergedNoteInTxn(
-          n.record
-              .copyWith(updateTimeIso: now)
-              .withHistory(n.record.history.write(stamp, null)),
-          sourceDevice: device);
-    }
   }
 
   // The dialog has just refreshed its target. Check the same facts in the
@@ -444,9 +402,9 @@ class NotesRoutes {
         if (type != existing.record.type ||
             cfi != existing.record.cfi ||
             content != existing.record.content) throw const NoteWriteConflict();
-        if (readerNote != existing.record.readerNote) {
-          _removeReplies(existing, body['branch'], principal.deviceId, nowIso);
-        }
+        // Legacy reply links identify past AI requests only. A text change
+        // must never rewrite another message, even for an old Web client.
+        if (existing.record.isDeleted) throw const NoteWriteConflict();
       }
       final referenceJson = body.containsKey('referenceJson')
           ? body['referenceJson']?.toString()
@@ -479,7 +437,7 @@ class NotesRoutes {
         readerNoteHlc: body.containsKey('readerNote') || existing == null
             ? hlc
             : existing.record.readerNoteHlc,
-        createTimeIso: existing?.record.createTimeIso ?? nowIso,
+        createTimeIso: existing?.record.createTimeIso ?? existing?.record.updateTimeIso ?? nowIso,
         updateTimeIso: nowIso,
         isDeleted: false,
         deleteHlc: existing?.record.isDeleted == true
@@ -536,15 +494,6 @@ class NotesRoutes {
           !matchesReadingEdition(book, body) ||
           (body.containsKey('serverSeq') &&
               body['serverSeq'] != current.serverSeq)) {
-        throw const NoteWriteConflict();
-      }
-      // Never strand a newer reply when choosing a deletion from a conflict.
-      if (delete &&
-          existing.record.isThought &&
-          existing.record.thoughtId != null &&
-          db.listNotes(bookKey: existing.record.bookKey).any((row) =>
-              row.record.cfi == existing.record.cfi &&
-              row.record.replyTo == existing.record.thoughtId)) {
         throw const NoteWriteConflict();
       }
       final hlc = db.nextServerHlc(
@@ -635,7 +584,6 @@ class NotesRoutes {
   }
 
   // Only accept the keys and versions explicitly shown in the confirmation.
-  // Checking every immediate child also covers every level of a selected tree.
   Future<Response> _deleteSelection(Request req) async {
     final body = await readJsonBody(req);
     final versions = body['versions'];
@@ -647,7 +595,7 @@ class NotesRoutes {
     final changes = <Map<String, dynamic>>[];
     final seq = await db.writeTxn(() {
       final rows = <CloudNoteRow>[];
-      final parents = <String, Set<(String, String)>>{};
+      final books = <String>{};
       for (final entry in versions.entries) {
         final row = db.getNote(entry.key as String);
         if (row == null ||
@@ -656,21 +604,12 @@ class NotesRoutes {
             row.record.versions?.pending == true) {
           throw const NoteWriteConflict();
         }
-        final n = row.record;
-        final ids = parents.putIfAbsent(n.bookKey, () => {});
-        if (n.thoughtId != null) ids.add((n.cfi, n.thoughtId!));
+        books.add(row.record.bookKey);
         rows.add(row);
       }
-      for (final book in parents.entries) {
-        if (db.getBook(book.key)?.record.isDeleted != false)
+      for (final key in books) {
+        if (db.getBook(key)?.record.isDeleted != false)
           throw const NoteWriteConflict();
-        if (book.value.isEmpty) continue;
-        for (final row in db.listNotes(bookKey: book.key)) {
-          final n = row.record;
-          if (n.replyTo != null &&
-              book.value.contains((n.cfi, n.replyTo!)) &&
-              !versions.containsKey(n.noteKey)) throw const NoteWriteConflict();
-        }
       }
       for (final row in rows) {
         _deleteRow(row, device, now);
@@ -1049,7 +988,7 @@ class NotesRoutes {
               !req.headers.containsKey('x-anx-base-seq'))) {
         throw const NoteWriteConflict();
       }
-      _removeReplies(existing, body['branch'], principal.deviceId, nowIso);
+      if (note.isThought && note.isDeleted) throw const NoteWriteConflict();
       final newSeq = _deleteRow(existing, principal.deviceId, nowIso);
       return (newSeq, db.getNote(noteKey)!);
     });

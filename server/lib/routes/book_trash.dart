@@ -3,6 +3,7 @@ import 'package:shelf/shelf.dart';
 
 import '../db/cloud_database.dart';
 import '../events/event_bus.dart';
+import '../services/shelf_cabinets.dart';
 import 'api_helpers.dart';
 
 /// All decisions refer to a particular observed deletion version. A fresh
@@ -27,6 +28,7 @@ Future<Response> changeBookTrash(
   final versions = <String, String>{};
   final changes = <Map<String, dynamic>>[];
   final now = DateTime.now().millisecondsSinceEpoch;
+  int? cabinetRevision;
   final seq = await db.writeTxn(() {
     for (final entry in selected.entries) {
       final key = entry.key as String;
@@ -54,8 +56,12 @@ Future<Response> changeBookTrash(
       changes.add(
           {'type': deleted ? 'book.deleted' : 'book.restored', 'bookKey': key});
     }
+    if (action == 'expire' && versions.isNotEmpty) {
+      cabinetRevision = ShelfCabinets(db).removeExpired(versions.keys);
+    }
     return db.latestSeq;
   });
+  if (cabinetRevision != null) events.publishCabinets(cabinetRevision!);
   if (changes.isNotEmpty) {
     events.publish(CloudSyncEvent(
         seq: seq,

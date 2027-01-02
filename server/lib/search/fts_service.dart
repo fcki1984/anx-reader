@@ -739,9 +739,14 @@ class FtsSearchService {
         result.hits[i] = restored[h.entityKey] ?? h;
       }
     }
-    final books =
-        (catalog(book: book, includeSemantic: model != null)['books'] as List)
-            .cast<Map<String, dynamic>>();
+    // A search can explicitly target a comic and still needs its coverage
+    // reason. The index-management catalogue lists only the book shelf.
+    final books = (catalog(
+      book: book,
+      includeSemantic: model != null,
+      includeComics: true,
+    )['books'] as List)
+        .cast<Map<String, dynamic>>();
     final coverage = <Map<String, dynamic>>[];
     for (final b in books) {
       final key = b['bookKey'] as String;
@@ -1763,7 +1768,11 @@ class FtsSearchService {
 
   // Only the dedicated settings request includes titles, edition hashes,
   // task failures and page ranges. Ordinary searches keep aggregate counts.
-  Map<String, dynamic> catalog({String? book, bool includeSemantic = true}) {
+  Map<String, dynamic> catalog({
+    String? book,
+    bool includeSemantic = true,
+    bool includeComics = false,
+  }) {
     final model = includeSemantic ? semantics.selected : null;
     final vectors = model == null ? null : semantics.bookStates(model, book);
     final gaps = {
@@ -1775,7 +1784,7 @@ class FtsSearchService {
       SELECT b.book_key,b.title,b.author,lower(b.format) AS format,
         b.file_sha256,c.state,c.passage_count,c.limited,c.reason,c.boundary_gap,c.indexed_at_ms
       FROM books b LEFT JOIN (${_coverage(book != null)}) c ON c.book_key=b.book_key
-      WHERE b.is_deleted=0 ${book != null ? 'AND b.book_key=?1' : ''} ORDER BY b.title,b.book_key
+      WHERE b.is_deleted=0 ${includeComics ? '' : "AND lower(b.format)<>'cbz'"} ${book != null ? 'AND b.book_key=?1' : ''} ORDER BY b.title,b.book_key
     ''', [if (book != null) book])) {
       final key = r['book_key'] as String;
       editions[key] = r['file_sha256'] as String?;

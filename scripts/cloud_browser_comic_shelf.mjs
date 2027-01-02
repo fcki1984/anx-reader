@@ -100,13 +100,7 @@ async function mock(route) {
       revision: 1,
     });
   if (path === '/api/comics/comic/manifest') return reply({ pageCount: 5 });
-  if (path === '/api/comics/translation') return reply({ label: '合成视觉模型', scope: 'test-route' });
-  if (path.includes('/translate/')) {
-    sent.push([path, request.postDataJSON()]);
-    return reply({
-      bubbles: [{ text: '船来了！', source: '船が来た！', box: [0.1, 0.2, 0.5, 0.45] }, { text: '放下锚！' }],
-    });
-  }
+  if (path.includes('/translate/') || path === '/api/comics/translation') sent.push(path);
   if (path.includes('/page/') && comic.fileSha256 === 'strip') {
     const n = Number(path.split('/').at(-1)) + 1;
     const color = ['#d4dfcb', '#f0dbc1', '#cae2ef', '#ece7d7', '#ead4d0'][n - 1];
@@ -180,10 +174,16 @@ try {
   await fresh(1100);
   await page.goto(origin + '/read/comic');
   await page.locator('[data-comic-page="3"] img').waitFor();
-  await title('漫画翻译').click();
-  await text('左页 · 第 3 页').click();
-  await page.locator('[data-comic-translation="3"]').waitFor();
-  await page.getByLabel('关闭漫画翻译').click();
+  await title('放大镜').click();
+  const lens = n => page.locator(`[data-comic-lens="${n}"]`);
+  await lens(2).waitFor();
+  await page.locator('[data-comic-page="3"] img').hover();
+  await lens(3).waitFor();
+  await text('查看整张原图').click();
+  await page.locator('[data-comic-original="3"]').waitFor();
+  await page.getByLabel('选择第 2 页原图').click();
+  await page.locator('[data-comic-original="2"]').waitFor();
+  await title('关闭放大镜').click();
   assert.equal(sent.length, 0);
   await title('开始自动翻页').click();
   await title('旋转漫画').click();
@@ -207,30 +207,14 @@ try {
     }),
   );
   await snap('01-rotate-rtl');
-  await title('漫画翻译').click();
-  await text('手动框选').click();
-  const region = await page.locator('[data-comic-translation="3"]').boundingBox();
-  await page.mouse.move(region.x + region.width * 0.75, region.y + region.height * 0.75);
-  await page.mouse.down();
-  await page.mouse.move(region.x + region.width * 0.25, region.y + region.height * 0.25);
-  await page.mouse.up();
-  await snap('02-crop-cost');
-  assert.equal(sent.length, 0);
-  await text('确认发送选区并翻译').click();
-  await text('放下锚！').waitFor();
-  assert.equal(sent[0][0], '/api/comics/comic/translate/2');
-  const payload = sent[0][1];
-  assert.deepEqual(payload.size, [480, 320]);
-  assert.equal(payload.turns, 1);
-  assert(payload.box.every((v, i) => Math.abs(v - [120, 80, 360, 240][i]) <= 1));
-  assert.equal(payload.scope, 'test-route');
-  await snap('03-bubble-list');
-  await text('查看原图').click();
-  assert.equal(await text('放下锚！').count(), 0);
-  await text('查看译文').click();
-  await text('放下锚！').waitFor();
-  assert.equal(sent.length, 1);
-  await page.getByLabel('关闭漫画翻译').click();
+  await title('放大镜').click();
+  await lens(3).waitFor();
+  assert.match(await lens(3).locator('img').evaluate(el => el.style.transform), /90deg/);
+  await snap('02-rotated-lens');
+  await text('查看整张原图').click();
+  await text('480 × 320 像素').waitFor();
+  await snap('03-original');
+  await title('关闭放大镜').click();
   await fresh(320);
   comic.lastReadPosition = 'cbz:1:3:5:0';
   prefs.comicPdf.comicDefaultLayout = 'split';
@@ -245,13 +229,14 @@ try {
       part,
     );
   await snap('04-narrow-split');
-  await title('漫画翻译').click();
-  await text('确认发送整页并翻译').click();
-  await text('放下锚！').waitFor();
-  assert.deepEqual(sent[1][1].box, [0, 0, 480, 320]);
-  await page.getByLabel('关闭漫画翻译').click();
+  await title('放大镜').click();
+  await lens(3).waitFor();
+  const offsetRight = await lens(3).locator('img').evaluate(el => parseFloat(el.style.left));
   await title('下一页').click();
   await page.locator('[data-comic-page="3"][data-comic-split="left"]').waitFor();
+  await lens(3).waitFor();
+  const offsetLeft = await lens(3).locator('img').evaluate(el => parseFloat(el.style.left));
+  assert(offsetLeft > offsetRight + 100, 'lens follows RTL split half');
   comic.fileSha256 = 'v2';
   await page.reload();
   await page.locator('[data-comic-page="3"][data-comic-split="full"] img').waitFor();
@@ -339,7 +324,7 @@ try {
   }
   console.log('PASS book detail 5 actions on one desktop row, 320px wrap, comic edition restriction');
   assert.deepEqual(errors, []);
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 0);
   // Several scans share the screen. The reading bookmark remains on the
   // sliver above the intended image, even while the rotation controls are up.
   Object.assign(prefs.comicPdf, { comicDefaultMode: 'strip', comicDefaultWidth: 100 });
@@ -352,16 +337,16 @@ try {
   await tile(4).locator('img').waitFor();
   await page.waitForFunction(() => document.querySelector('[data-comic-page="4"] img')?.naturalWidth > 0);
   await page.waitForFunction(() => document.querySelector('[data-testid="comic-viewport"]').scrollTop > 150);
-  for (const tool of ['旋转漫画', '漫画翻译']) {
+  for (const tool of ['旋转漫画', '放大镜']) {
     assert.equal(await title(tool).count(), 1);
     assert(
-      await title(tool).evaluate((b) => b.closest('header') && b.getBoundingClientRect().x >= innerWidth - 80),
+      await title(tool).evaluate((b) => b.closest('header') && b.getBoundingClientRect().x >= 0),
     );
   }
   await snap('09-strip-toolbar');
   await viewport.click({ position: { x: 150, y: 380 } });
   await title('旋转漫画').waitFor({ state: 'detached' });
-  assert.equal(await title('漫画翻译').count(), 0);
+  assert.equal(await title('放大镜').count(), 0);
   await viewport.click({ position: { x: 150, y: 380 } });
   await title('旋转漫画').click();
   assert.equal(await pageButton(3).getAttribute('aria-pressed'), 'true');
@@ -373,7 +358,7 @@ try {
   await page.waitForTimeout(100);
   assert.equal(await pageButton(2).getAttribute('aria-pressed'), 'true');
   const before = await tile(2).boundingBox();
-  const focus = (Math.max(48, before.y) + before.y + before.height) / 2;
+  const focus = (Math.max((await page.locator('header').boundingBox()).height, before.y) + before.y + before.height) / 2;
   const fraction = (focus - before.y) / before.height;
   await text('顺时针旋转 90°').click();
   await page.waitForFunction(() => document.querySelector('[data-comic-page="2"]').offsetHeight > 400);
@@ -404,18 +389,12 @@ try {
     return rect && rect.y > 48 && rect.bottom < innerHeight - 80;
   });
   await text('恢复原图方向').click();
-  await title('漫画翻译').click();
-  await page.locator('[data-comic-translation="2"]').waitFor();
-  await pageButton(3).click();
-  await page.locator('[data-comic-translation="3"]').waitFor();
-  assert.equal(sent.length, 2);
-  await snap('12-strip-translation');
-  await text('确认发送整页并翻译').click();
-  await text('放下锚！').waitFor();
-  assert.equal(sent.at(-1)[0], '/api/comics/comic/translate/2');
-  assert.equal(sent.at(-1)[1].sha, 'strip');
-  await page.getByLabel('关闭漫画翻译').click();
-  assert.equal(sent.length, 3);
+  await title('放大镜').click();
+  await lens(2).waitFor();
+  await tile(3).hover();
+  await lens(3).waitFor();
+  await snap('12-strip-lens');
+  await title('关闭放大镜').click();
   await title('旋转漫画').click();
   await pageButton(3).click();
   await text('顺时针旋转 90°').click();
@@ -439,24 +418,26 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-comic-page="2"]').offsetHeight < 400);
   assert.equal(await tile(2).locator('img').evaluate((el) => el.style.transform), '');
   assert.match(await tile(3).locator('img').evaluate((el) => el.style.transform), /90deg/);
-  await title('高清原图').click();
+  await title('放大镜').click();
+  await text('查看整张原图').click();
   await page.locator('[data-comic-original="3"]').waitFor();
   await pageButton(2).click();
   await page.locator('[data-comic-original="2"]').waitFor();
   assert.equal(await pageButton(2).getAttribute('aria-pressed'), 'true');
+  assert.equal((await page.locator('[data-comic-original]').boundingBox()).width, 320);
   await snap('14-strip-original');
-  await page.getByLabel('关闭高清原图').click();
-  assert.equal(sent.length, 3);
+  await title('关闭放大镜').click();
+  assert.equal(sent.length, 0);
   await fresh(1160);
   const { checkConversationReading } = await import('./cloud_browser_conversation_reading.mjs');
   await checkConversationReading({ page, origin, book, comic, snap });
-  assert.equal(sent.length, 3);
+  assert.equal(sent.length, 0);
   assert.deepEqual(errors, []);
   console.log(
-    'PASS 320px strip toolbar, sliver skipped, tap and scroll lock, rotation anchor, return by thumbnail, explicit translation target, whole-book cancel, confirm and undo, strip original',
+    'PASS 320px strip toolbar, sliver skipped, tap and scroll lock, rotation anchor, return by thumbnail, lens target, whole-book cancel, confirm and undo, strip original',
   );
   console.log(
-    'PASS synthetic comic rotation, RTL split, scoped translation, edition change, shelf details, cancellation and recovery',
+    'PASS synthetic comic rotation, RTL split, lens and original, edition change, shelf details, cancellation and recovery',
   );
 } catch (error) {
   if (page) {

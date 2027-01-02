@@ -22,7 +22,7 @@ const columnBaselineCheck = process.env.EPUB_COLUMNS_BASELINE ? await import('./
 const columnRecoveryCheck = process.env.EPUB_COLUMNS_RECOVERY ? await import('./cloud_browser_epub_columns.mjs') : null;
 const comics = process.env.REFERENCE_COMIC ? await import('./cloud_browser_parallel_comic.mjs') : null;
 let pdf;
-if (comics || process.env.READER_ACTIONS || process.env.READER_PREFS || process.env.REFERENCE_PDF) {
+if (comics || process.env.THOUGHT_PANES || process.env.READER_ACTIONS || process.env.READER_PREFS || process.env.REFERENCE_PDF) {
   const temp = await mkdtemp(resolve(tmpdir(), 'anx-actions-'));
   try {
     const file = resolve(temp, 'cited.pdf');
@@ -299,6 +299,13 @@ try {
     try {
       await page.goto(origin + '/read/main');
       await ready(0);
+      if (process.env.THOUGHT_PANES) {
+        const { checkThoughtPanes } = await import('./cloud_browser_flat_thoughts.mjs');
+        await checkThoughtPanes({ page, ready, choose, click, shot, notes, writes, origin, cfi });
+        assert.deepEqual(errors, []);
+        console.log(width, 'PASS EPUB and PDF reference thoughts and direct book-note search');
+        continue;
+      }
       if (comics) {
         await comics.check({ page, ready, click, shot, writes, opened, books, origin, width, cfi, makeFreshPage });
         assert.deepEqual(errors, []);

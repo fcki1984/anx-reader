@@ -183,6 +183,40 @@ final List<String> cloudSchemaStatements = [
   )
   ''',
   'CREATE INDEX IF NOT EXISTS idx_groups_seq ON groups(server_seq)',
+  // Cabinet membership is independent of the legacy, single-folder shelf.
+  // Never cascade from books. Its metadata and progress use INSERT OR REPLACE,
+  // and a temporary trip to the trash must preserve every placement.
+  '''
+  CREATE TABLE IF NOT EXISTS shelf_cabinets (
+    id TEXT PRIMARY KEY,
+    shelf TEXT NOT NULL CHECK (shelf IN ('book','comic')),
+    name TEXT NOT NULL,
+    name_key TEXT NOT NULL,
+    UNIQUE (shelf, name_key)
+  )
+  ''',
+  '''
+  CREATE TABLE IF NOT EXISTS shelf_series (
+    id TEXT PRIMARY KEY,
+    cabinet_id TEXT NOT NULL REFERENCES shelf_cabinets(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    name_key TEXT NOT NULL,
+    UNIQUE (cabinet_id, name_key),
+    UNIQUE (cabinet_id, id)
+  )
+  ''',
+  '''
+  CREATE TABLE IF NOT EXISTS shelf_places (
+    cabinet_id TEXT NOT NULL REFERENCES shelf_cabinets(id) ON DELETE CASCADE,
+    book_key TEXT NOT NULL,
+    series_id TEXT,
+    sort_order INTEGER,
+    PRIMARY KEY (cabinet_id, book_key),
+    FOREIGN KEY (cabinet_id, series_id) REFERENCES shelf_series(cabinet_id, id) ON DELETE CASCADE
+  )
+  ''',
+  'CREATE INDEX IF NOT EXISTS idx_shelf_places_series ON shelf_places(cabinet_id, series_id, sort_order)',
+
   '''
   CREATE TABLE IF NOT EXISTS tags (
     tag_key    TEXT PRIMARY KEY,

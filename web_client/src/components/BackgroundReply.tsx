@@ -3,7 +3,6 @@ import type { AiChatMessage, AiSession, AiTurn } from '../api/types';
 import { confirmRetry, type Resend } from './TurnActions';
 import { ToolSteps } from './ToolSteps';
 import { ChatUsage } from './ChatUsage';
-import { CompressionFacts } from './CompressionFacts';
 
 export type ReplyFailure = {
   submissionId: string;
@@ -59,10 +58,12 @@ export function recheckReceipt(turn: AiTurn, turns: AiTurn[]) {
 export function ReplyBadge({ turn }: { turn?: AiTurn }) {
   if (!turn) return null;
   const error = turn.status === 'failed' || turn.status === 'interrupted';
+  if (!error && !running(turn)) return <span role="img" aria-label={turnLabel(turn)} title={turnLabel(turn)}
+    className="pointer-events-none absolute right-0 top-0 size-2 rounded-full bg-blue-500" />;
   return <span role="img" aria-label={turnLabel(turn)} title={turnLabel(turn)}
     className={'pointer-events-none absolute -right-1 -top-1 grid size-3.5 place-items-center rounded-full text-[10px] font-bold text-white ' +
-      (error ? 'bg-red-600' : running(turn) ? 'bg-sky-600' : 'bg-emerald-600')}>
-    {error ? '!' : running(turn) ? '…' : '•'}
+      (error ? 'bg-red-600' : 'bg-sky-600')}>
+    {error ? '!' : '…'}
   </span>;
 }
 
@@ -90,10 +91,7 @@ export function TurnStatus({ turn, recheck = turn, showSteps, retry, retryFailed
       <summary className="cursor-pointer">{[turnLabel(turn), stage, err.message].filter(Boolean).join(' · ')}</summary>
       <span>{[err.code, err.traceId && '排查编号 ' + err.traceId].filter(Boolean).join(' · ')}</span>
     </details> : <span>{turnLabel(turn)}</span>}
-    {turn.usage && !turn.messageId && <>
-      <ChatUsage usage={turn.usage} />
-      <CompressionFacts report={turn.usage.compaction} />
-    </>}
+    {turn.usage && !turn.messageId && <ChatUsage usage={turn.usage} />}
     {recheck.retryScopeIssue && <p>{recheck.retryScopeIssue === 'unavailable'
       ? '原查询中的书籍已删除、换版或缺少原件，无法按原范围重查。'
       : '无法核对原查询的书籍范围，请重新选书提问。'}</p>}
@@ -184,13 +182,12 @@ export function useChatTurns(
       未找到已保存的回复
       {again && <button type="button" className="ml-2 min-h-8 underline" onClick={() => retry(false)}>重新回答</button>}
     </div> : null;
+    if (turn.status === 'done' && turn.messageId && byId.get(turn.messageId)?.role === 'assistant' &&
+        !turn.unread && !turn.error && !recheck?.canRetryReadOnly && !recheck?.retryScopeIssue &&
+        !failedTools(turn).length) return null;
     return <TurnStatus turn={turn} recheck={recheck} retryFailedOnly={scopeIssue}
       showSteps={!turn.messageId && !running(turn) && turn.submissionId !== pendingSubmission}
       retry={again && (turn.status !== 'done' || recheck?.canRetryReadOnly) ? retry : undefined} />;
   }
-  const after = new Map<string, NonNullable<AiTurn['compaction']>>();
-  for (const turn of turns) {
-    if (turn.messageId && turn.compaction && onPath(turn)) after.set(turn.messageId, turn.compaction);
-  }
-  return { live, liveHere, recovered, status, feedback, unanswered, after };
+  return { live, liveHere, recovered, status, feedback, unanswered };
 }

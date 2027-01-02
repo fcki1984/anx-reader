@@ -590,7 +590,10 @@ Future<String> _splitTurn(
 /// excerpts are transient prompt data. The caller reports only message IDs.
 List<List<String>> recallTurns(Document session, int tip, String question,
     List<Map<String, String>> prompt,
-    {required int inputBudget, required int overhead, required Map options}) {
+    {required int inputBudget,
+    required int overhead,
+    required Map options,
+    void Function(String)? onExcerpt}) {
   final material = options['material'] ?? 0,
       release = options['release'] ?? 37.5;
   final branch = ConversationCodec.branch(session, tip: tip);
@@ -670,8 +673,13 @@ List<List<String>> recallTurns(Document session, int tip, String question,
     prefix.writeln(line);
     remainingUnits -= units;
   }
-  if (selected.isNotEmpty)
-    prompt[0] = {...prompt.first, 'content': '$prefix\n$first'};
+  if (selected.isNotEmpty) {
+    if (onExcerpt != null) {
+      onExcerpt(prefix.toString().trimRight());
+    } else {
+      prompt[0] = {...prompt.first, 'content': '$prefix\n$first'};
+    }
+  }
   return selected;
 }
 

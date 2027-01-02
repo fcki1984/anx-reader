@@ -32,6 +32,8 @@ export function notePosition(key: string) {
 }
 
 export type ShelfReturn = {
+  cabinetPath?: string;
+  mode?: 'grid' | 'list' | 'cabinet';
   rootScroll?: number;
   status: string;
   format: string;

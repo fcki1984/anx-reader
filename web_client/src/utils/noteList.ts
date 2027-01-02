@@ -1,4 +1,4 @@
-import { threadRows, type ThreadRow } from '../api/threads';
+import { orderMessages, passageKey } from '../api/threads';
 import type { CloudBook, CloudNote } from '../api/types';
 import { decodePdfRegionAnchor, extractPdfPageNumber } from '../reader/locators';
 
@@ -23,38 +23,36 @@ export function isCategory(n: CloudNote, kind: Category) {
   return true;
 }
 
-export function discussionRows(matched: CloudNote[], positions?: Map<string, ThreadRow>) {
-  const anchors = new Map<string, CloudNote[]>();
-  for (const n of matched)
-    if (n.isThought) {
-      const key = JSON.stringify([n.bookKey, n.cfi]);
-      const group = anchors.get(key) ?? [];
-      group.push(n);
-      anchors.set(key, group);
-    }
-  const replies = new Map<string, CloudNote[]>(),
-    children = new Set<string>();
-  for (const group of anchors.values()) {
-    let current: CloudNote[] = [];
-    group.sort(
-      (a, b) =>
-        Date.parse(a.createTimeIso || a.updateTimeIso) - Date.parse(b.createTimeIso || b.updateTimeIso),
-    );
-    for (const row of threadRows(group)) {
-      const { note, child } = row;
-      positions?.set(note.noteKey, row);
-      if (child) {
-        children.add(note.noteKey);
-        current.push(note);
-      } else {
-        current = [];
-        replies.set(note.noteKey, current);
-      }
+// Keep the first match's position in the user's sort. Search and bulk
+// selection act on matches only. Opening a result loads the full passage.
+export function discussionRows(matched: CloudNote[], all = matched, query = '') {
+  const q = query.trim().toLowerCase();
+  const totals = new Map<string, number>();
+  for (const n of all) if (n.isThought && !n.isDeleted) {
+    const key = passageKey(n);
+    totals.set(key, (totals.get(key) ?? 0) + 1);
+  }
+  const rows: { note: CloudNote; messages: CloudNote[]; total: number; hits: CloudNote[] }[] = [];
+  const groups = new Map<string, CloudNote[]>();
+  for (const note of matched) {
+    if (note.isDeleted) continue;
+    const key = passageKey(note);
+    const group = note.isThought && groups.get(key);
+    if (group) group.push(note);
+    else {
+      const messages = [note];
+      if (note.isThought) groups.set(key, messages);
+      rows.push({ note, messages, total: note.isThought ? totals.get(key) ?? 1 : 1, hits: [] });
     }
   }
-  return matched
-    .filter((n) => !children.has(n.noteKey))
-    .map((note) => ({ note, replies: replies.get(note.noteKey) ?? [] }));
+  for (const row of rows) {
+    if (!row.note.isThought) continue;
+    row.messages = orderMessages(row.messages);
+    if (q) row.hits = row.messages.filter(n =>
+      [n.readerNote, ...(n.conflictHeads ?? []).map(h => h.text)].some(t => t?.toLowerCase().includes(q)));
+    row.note = row.hits[0] ?? row.messages.at(-1)!;
+  }
+  return rows;
 }
 
 const collator = new Intl.Collator('zh-Hans', { numeric: true });

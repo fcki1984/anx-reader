@@ -11,8 +11,7 @@ export function overlayNotes(notes: CloudNote[], writes: Pending[], bookKey?: st
     if (!w.notBefore || (w.kind !== 'edit' && w.kind !== 'delete')) continue;
     const original = result.find((n) => n.noteKey === w.key);
     if (!original || original.serverSeq !== w.base || (bookKey && original.bookKey !== bookKey)) continue;
-    const branch = w.body?.branch as Record<string, number> | undefined;
-    result = result.filter((n) => n.noteKey !== w.key && branch?.[n.noteKey] !== n.serverSeq);
+    result = result.filter((n) => n.noteKey !== w.key);
     if (w.kind === 'edit')
       result.push({
         ...original,

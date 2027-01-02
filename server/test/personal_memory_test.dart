@@ -474,8 +474,10 @@ void main() {
       expect(answer['memoryCount'], i < 4 ? 12 : 13);
       final input = requests.last['input'] as List;
       expect(requests.last.containsKey('tools'), false);
-      expect(requests.last['instructions'], requests.first['instructions']);
-      expect(requests.last['instructions'], isNot(contains('private-')));
+      expect(requests.last, isNot(contains('instructions')));
+      expect(input.first, requests.first['input'].first);
+      expect(input.first['role'], 'developer');
+      expect(input.first['content'], isNot(contains('private-')));
       for (var j = 2; j <= 13; j++) {
         expect('private-$j.'.allMatches(jsonEncode(input)), hasLength(1));
       }
@@ -485,8 +487,8 @@ void main() {
         expect(input.take(previous.length), previous);
       }
       if (i >= 4) {
-        expect(input[7]['content'], contains('newest-entry'));
-        expect(input[8]['content'], 'question-4');
+        expect(input[8]['content'], contains('newest-entry'));
+        expect(input[9]['content'], 'question-4');
       }
     }
     final raw = app.db.db
@@ -526,7 +528,7 @@ void main() {
     for (final id in ['2', '3', '4']) {
       expect(edited, isNot(contains('private-$id.')));
     }
-    expect(requests.last['input'].first['content'], contains('corrected'));
+    expect(requests.last['input'][1]['content'], contains('corrected'));
     await preference('auto-memory-v1', disabled);
     expect((await ask(7, enabled: false))['memoryCount'], isNull);
     expect(jsonEncode(requests.last), isNot(contains('private-')));
@@ -542,10 +544,10 @@ void main() {
         12);
     final reduced = requests.last['input'] as List;
     checkEdited(reduced, paused: false);
-    expect(reduced[0]['content'], contains('private-2.'));
-    expect(reduced[0]['content'], contains('newest-entry'));
-    expect(reduced[1]['content'], contains('summary'));
-    expect(reduced[1]['content'], contains('question-6'));
+    expect(reduced[1]['content'], contains('private-2.'));
+    expect(reduced[1]['content'], contains('newest-entry'));
+    expect(reduced[2]['content'], contains('summary'));
+    expect(reduced[2]['content'], contains('question-6'));
     final doc = await snapshot();
     final retry = await call('ai/chat/stream', data: {
       'sessionId': sid,
@@ -558,7 +560,7 @@ void main() {
         reason: utf8.decode(retry.bodyBytes));
     final branch = requests.last['input'] as List;
     checkEdited(branch, paused: false);
-    expect(branch[0]['content'], contains('newest-entry'));
+    expect(branch[1]['content'], contains('newest-entry'));
     expect(branch.last['content'], 'question-2');
     expect(jsonEncode(branch), isNot(contains('question-3')));
     expect('newest-entry'.allMatches(jsonEncode(branch)), hasLength(1));
@@ -573,7 +575,7 @@ void main() {
     expect(resumed.take(reduced.length), reduced);
     expect(jsonEncode(resumed), isNot(contains('answer-9')));
     expect(
-        resumed.first['content'],
+        resumed[1]['content'],
         '读者记忆（参考资料）${jsonEncode([
               for (final item in original['items']) item['text']
             ])}');

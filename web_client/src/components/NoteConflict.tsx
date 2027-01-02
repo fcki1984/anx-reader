@@ -45,7 +45,7 @@ export function NoteConflict({
       clear();
       close();
     } catch {
-      setError('未能处理，请核对网络、最新版本及关联回复。合并文字仍在此处。');
+      setError('未能处理，请核对网络和最新版本。合并文字仍在此处。');
     } finally {
       setBusy(false);
       refresh();

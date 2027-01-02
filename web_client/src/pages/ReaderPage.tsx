@@ -1433,11 +1433,14 @@ function EpubReaderView({
         >
           {sidePanel === 'thought' && thoughtAnchor && (
             <ThoughtThreadPanel
-              key={JSON.stringify([bookKey, thoughtAnchor.cfi, thoughtAnchor.replyTo])}
+              key={JSON.stringify([bookKey, thoughtAnchor.cfi, thoughtAnchor.legacyDraftId])}
               bookKey={bookKey}
               version={draftVersion(book)}
               fileSha256={fileSha256}
-              initialReplyTo={thoughtAnchor.replyTo}
+              bookTitle={book.title}
+              onNotes={() => setSidePanel('notes')}
+              legacyDraftId={thoughtAnchor.legacyDraftId}
+              focusNoteKey={thoughtAnchor.focusNoteKey}
               focusThought={replyFocus?.thoughtId}
               anchorCfi={thoughtAnchor.cfi}
               anchorQuote={thoughtAnchor.quote}
@@ -1499,6 +1502,7 @@ function EpubReaderView({
                   cfi: n.cfi,
                   quote: n.content,
                   chapter: n.chapter,
+                  focusNoteKey: n.noteKey,
                   fromNotes: true,
                 });
                 setSidePanel('thought');

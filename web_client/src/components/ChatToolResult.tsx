@@ -5,6 +5,8 @@ import { api } from '../api/client';
 import { visibleMessages } from '../api/context';
 import type { AiChatMessage, AiSession, ChatToolSource } from '../api/types';
 import { chatParams, chatRows, jumpToHit, linkedLeaf } from './conversationSearch';
+import { ChatFormatContext } from './chatFormat';
+import { useChatDisplay } from './ChatDisplay';
 import { ReadingMarkdown } from './ReadingMarkdown';
 import { useChatScroll } from './useChatScroll';
 
@@ -66,6 +68,7 @@ export function ChatToolResult({ target }: { target: Target }) {
 
 function Transcript({ rows, target }: { rows: AiChatMessage[]; target: Target }) {
   const scroll = useChatScroll('', undefined, false);
+  const { values } = useChatDisplay();
   useLayoutEffect(() => {
     const start = target.textOffset;
     const source = rows.find(row => row.id === target.messageId)?.content;
@@ -74,12 +77,14 @@ function Transcript({ rows, target }: { rows: AiChatMessage[]; target: Target })
       ? { ...target, start, end: start + (next > 0xffff ? 2 : 1) } : target);
   }, [target, scroll.jump]);
   return <div ref={scroll.viewport} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">
-    <div ref={scroll.content} className="space-y-4 py-4">
+    <div ref={scroll.content} className="space-y-4 py-4" style={{ fontSize: values.font }}>
+      <ChatFormatContext.Provider value={values}>
       {rows.map(m => <article key={m.id} data-chat-row={m.id} aria-current={m.id === target.messageId || undefined}
         className="rounded-xl p-3 aria-[current=true]:bg-[var(--anx-primary-container)]">
         <h2 className="mb-1 text-xs font-semibold">{m.role === 'assistant' ? '回答' : '提问'}</h2>
-        <div data-chat-content=""><ReadingMarkdown text={m.content} /></div>
+        <div data-chat-content=""><ReadingMarkdown text={m.content} preview /></div>
       </article>)}
+      </ChatFormatContext.Provider>
     </div>
   </div>;
 }

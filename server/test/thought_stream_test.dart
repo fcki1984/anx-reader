@@ -241,6 +241,76 @@ void main() {
             'ai/turns?bookKey=${Uri.encodeQueryComponent(book)}&cfi=anchor'))[
         'turns'];
 
+    test('ordinary messages and a bare mention cannot start the model', () async {
+      for (final text in ['普通消息', 'name@ai.com', '@airport', '@AI']) {
+        final write = atomicThought();
+        write['thoughtWrite']['readerNote'] = text;
+        final body = prompt();
+        body['messages'].last['content'] = text;
+        await json('POST', 'ai/chat/stream',
+            body: {...body, ...write}, status: 409);
+        expect((await json('GET', path))['notes'], isEmpty);
+        expect(await receipts(), isEmpty);
+      }
+      expect(calls, isEmpty);
+    });
+
+    test('an invitation preserves the original sequence of tied legacy messages', () async {
+      respond = (res, i) => res.write(_text('后续回答') + _end);
+      for (final (key, type) in [
+        ('z-question', 'thought:v1:me:q'),
+        ('b-answer', 'thought:v1:ai:a:q'),
+        ('a-more', 'thought:v1:user:m:a'),
+      ]) {
+        await json('POST', path, status: 201, body: {
+          'noteKey': key, 'type': type, 'cfi': 'anchor',
+          'content': '楼内书摘', 'readerNote': key,
+        });
+      }
+      app.db.db.execute(
+          "UPDATE notes SET create_time_iso='2025-03-02' WHERE book_key=?", [book]);
+      final result = await begin(extra: atomicThought());
+      await result.finish();
+      final payload = calls.single['messages'].last['content'] as String;
+      final history = jsonDecode(payload.split('\n\n').first)['此前消息（按时间顺序）'];
+      expect(history.map((m) => m['content']), ['z-question', 'b-answer', 'a-more']);
+    });
+
+    test('a fresh invitation includes exactly one passage and every live message in order', () async {
+      respond = (res, i) => res.write(_text('平级的新消息') + _end);
+      Future<_Map> add(String text, {String? parent, bool ai = false, String cfi = 'anchor'}) =>
+          json('POST', path, status: 201, body: {
+            'type': 'thought', 'content': '楼内书摘', 'cfi': cfi,
+            'readerNote': text, 'isAi': ai, if (parent != null) 'replyTo': parent,
+          });
+      final first = await add('旧问题');
+      await add('独立消息');
+      final answer = await add('旧回答', ai: true, parent: first['thoughtId']);
+      await add('旧跟帖', parent: answer['thoughtId']);
+      await add('别处的问题', cfi: 'other');
+      await json('PUT', 'notes/${first['noteKey']}', body: {'readerNote': '手改问题'});
+      await json('DELETE', 'notes/${answer['noteKey']}');
+      await add('独立消息');
+      await add('有效回答', ai: true);
+      expect(calls, isEmpty);
+      final result = await begin(extra: atomicThought());
+      await result.finish();
+      final messages = calls.single['messages'] as List;
+      final payload = messages.last['content'] as String;
+      expect('楼内书摘'.allMatches(payload), hasLength(1));
+      expect(question.allMatches(payload), hasLength(1));
+      expect(payload, isNot(anyOf(contains('旧回答'), contains('旧问题'), contains('别处的问题'), contains('replyTo'), contains('楼层'))));
+      final body = jsonDecode(payload.split('\n\n').first);
+      expect(body['此前消息（按时间顺序）'], [
+        {'author':'读者', 'content':'手改问题'},
+        {'author':'读者', 'content':'独立消息'},
+        {'author':'读者', 'content':'旧跟帖'},
+        {'author':'读者', 'content':'独立消息'},
+        {'author':'AI', 'content':'有效回答'},
+      ]);
+      expect(body['我的问题'], question);
+    });
+
     test(
         'a rejected @AI reservation leaves neither a phantom floor nor a receipt',
         () async {

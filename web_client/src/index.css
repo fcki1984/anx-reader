@@ -172,9 +172,8 @@ body,
 }
 .anx-cloud-status {
   width: 80%;
-  margin-top: auto;
-  padding-top: 8px;
-  border-top: 1px solid var(--anx-outline-variant);
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--anx-outline-variant);
 }
 .anx-cloud-status .anx-connection { width: 100%; height: auto; min-height: 48px; gap: 4px; }
 .anx-page-actions { display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
@@ -203,6 +202,7 @@ body,
 }
 .anx-nav-item[aria-current] { color: var(--anx-on-primary-container); }
 .anx-nav-item[aria-current] .anx-nav-icon,
+.anx-search:hover .anx-nav-icon,
 .anx-nav-item:hover .anx-nav-icon { background: var(--anx-primary-container); }
 
 @media (max-width: 600px) {

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { ApiError, libraryUrl, requestJson } from '../api/client';
 import { shelfImports } from '../api/shelfImports';
@@ -8,6 +8,7 @@ import { finishImportReport } from './ImportReport';
 import { notify } from './Notifications';
 import type { CloudBook, CloudGroup, CloudTag } from '../api/types';
 import { TrashActions } from './TrashActions';
+import { BookCabinetButton } from './CabinetDialogs';
 import { BookDescription } from './BookDescription';
 import { BookEdition } from './BookEdition';
 import { BookReadingHistory } from './BookReadingHistory';
@@ -31,61 +32,14 @@ import {
 } from '../utils/shelf';
 import { formatDuration, ShelfCover } from './BookCard';
 
-export const pill =
-  'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full border border-[var(--anx-outline-variant)] bg-[var(--anx-surface-container)] px-3 text-[13px] disabled:opacity-50';
-export const primary =
-  'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full bg-[var(--anx-primary)] px-4 text-sm text-[var(--anx-on-primary)] disabled:opacity-50';
-export const choice = (active: boolean) =>
-  active
-    ? 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full bg-[var(--anx-primary-container)] px-3 text-[13px] font-medium text-[var(--anx-on-primary-container)]'
-    : pill;
+import { ShelfDialog, pill, primary, choice } from './ShelfDialog';
+export { ShelfDialog, pill, primary, choice };
 const field =
   'mt-1 block w-full min-w-0 rounded-xl border border-[var(--anx-outline-variant)] bg-[var(--anx-surface)] p-2.5 text-sm';
 
-export function ShelfDialog({
-  title,
-  close,
-  children,
-  busy = false,
-}: {
-  title: string;
-  close: () => void;
-  children: ReactNode;
-  busy?: boolean;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      aria-label={title}
-      onCancel={(e) => {
-        // React delivers a nested dialog's cancel to its ancestors as well.
-        // Esc in a conflict review must leave the share card and its draft open.
-        if (e.target !== e.currentTarget) return;
-        e.preventDefault();
-        e.stopPropagation();
-        if (!busy) close();
-      }}
-      className="anx-panel m-auto max-h-[92dvh] w-[min(94vw,34rem)] overflow-y-auto p-4 text-sm shadow-xl backdrop:bg-black/40"
-    >
-      <header className="mb-3 flex items-center justify-between">
-        <h2 className="min-w-0 text-lg font-semibold [overflow-wrap:anywhere]">{title}</h2>
-        <button disabled={busy} onClick={close} className="p-2" aria-label="关闭">
-          <X size={20} />
-        </button>
-      </header>
-      {children}
-    </dialog>
-  );
-}
-
 export function shelfError(e: unknown) {
   if (e instanceof ApiError) {
+    if (e.code === 'cabinet_changed') return '书柜或书目已变动，请关闭后重新打开核对。';
     if (e.code === 'no_original_cover') return '无法从原件提取封面，尚未保存修改。请检查原件或自行选图。';
     if (e.code === 'chunk_conflict') return '文件与已接收的内容不同。请选择原文件，或取消旧任务后重新导入。';
     if (e.code === 'no_web_crypto' || e.code === 'upload_in_use' || e.code === 'upload_pending') return e.message;
@@ -363,6 +317,7 @@ export function BookDetail({
           </label>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          <BookCabinetButton book={book} disabled={busy} />
           标签{' '}
           {tags.map((t) => (
             <TagChoice
@@ -705,9 +660,13 @@ export function FolderOrder({
   books,
   view,
   manual,
+  save,
   done,
   close,
-}: DialogProps & { folder: CloudGroup; books: CloudBook[]; view: ShelfView; manual: boolean }) {
+}: DialogProps & { books: CloudBook[]; view: ShelfView; manual: boolean } & (
+  { folder: CloudGroup; save?: undefined } |
+  { folder: { name: string }; save: (keys: string[]) => Promise<unknown> }
+)) {
   const [rows, setRows] = useState(books);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -721,7 +680,9 @@ export function FolderOrder({
   async function submit(reset: boolean) {
     setBusy(true);
     try {
-      await saveOrder(folder, view, reset ? [] : rows.map((b) => b.bookKey));
+      const keys = reset ? [] : rows.map(b => b.bookKey);
+      if (save) await save(keys);
+      else await saveOrder(folder, view, keys);
       done(reset ? '已恢复书架排序。' : '已保存文件夹顺序。');
     } catch (e) {
       setError(shelfError(e));
@@ -734,7 +695,7 @@ export function FolderOrder({
   return (
     <ShelfDialog title="手动排序" close={close} busy={busy}>
       <p className="mb-2 [overflow-wrap:anywhere]">
-        {folder.name} · 本架 {rows.length} 本。只调整本架的顺序。
+        {folder.name} · 共 {rows.length} 本。{save ? '只调整本柜内的丛书顺序。' : '只调整本架的顺序。'}
       </p>
       <ol className="max-h-[55dvh] overflow-y-auto">
         {rows.map((book, i) => (

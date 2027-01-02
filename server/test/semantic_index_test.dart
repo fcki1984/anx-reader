@@ -232,6 +232,10 @@ void main() {
     expect(deferred.status['last']['state'], 'interrupted');
     expect((await status(key))['models'].first['done'], partial['done']);
     expect((await status())['paused'], true);
+    // Do not let the next real-clock restart run this synthetic day's job.
+    // stop() only disarms the current timer, the schedule is persisted.
+    deferred.configure({...deferred.status, 'enabled': false});
+    expect(deferred.status['enabled'], isFalse);
     deferred.stop();
     expect((await status(other))['models'].first['done'], 0);
     await change('build', bge, key: key);

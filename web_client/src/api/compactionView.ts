@@ -7,20 +7,6 @@ export function compressionTargets(config?: CloudServicesConfig) {
   return modelTargets(config?.ai.providers ?? []);
 }
 
-// A multi-step tool chain is billed across requests. Its sum is not the
-// size of any one context window, even if the answer is very short.
-export function firstRequestInput(usage?: AiChatMessage['usage']) {
-  if (!usage) return;
-  const first = Array.isArray(usage.requests)
-    ? usage.requests.find((item) => item?.request === 1)?.inputTokens
-    : undefined;
-  return (
-    usage.firstInputTokens ??
-    first ??
-    (usage.requestCount === 1 ? (usage.inputTokens ?? usage.lastInputTokens) : undefined)
-  );
-}
-
 // Match the hub's chat scene and per-model overrides. The trigger uses the
 // conversation window even when a separate model creates the summary.
 export function compressionRoute(

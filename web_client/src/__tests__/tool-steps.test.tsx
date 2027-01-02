@@ -64,16 +64,19 @@ for (const inBook of [false, true]) {
       expect(details()).toBeNull();
       render({ ...start, toolSteps: [{ name: 'search_book', status: 'pending' }] });
       const first = details()!;
-      expect(first.open).toBe(false);
+      expect(first.open).toBe(true);
       expect(summary()).toBe('正在查正文…');
-      act(() => first.querySelector('summary')!.click());
       render({ ...start, toolSteps: [book, lookup] });
+      const receipt = first.querySelector<HTMLDetailsElement>('.anx-step')!;
+      expect(receipt.open).toBe(false);
+      act(() => receipt.querySelector('summary')!.click());
       expect(summary()).toBe('已查正文 · 正在查笔记…');
       expect(details()).toBe(first);
       expect(first.open).toBe(true);
       expect(first.textContent).toContain('渡船已经靠岸。');
       render({ ...start, toolSteps: [book, notes], content: '第一段' });
       expect(summary()).toBe('已查正文和笔记 · 2 次');
+      expect(receipt.open).toBe(true);
       expect(first.nextElementSibling?.textContent).toBe('第一段');
       expect(first.open).toBe(true);
       const text = first.textContent!;
@@ -111,8 +114,9 @@ for (const inBook of [false, true]) {
       expect(first.open).toBe(false);
       act(() => root.render(null));
       render(saved, false);
-      expect(container.querySelectorAll('details')).toHaveLength(1);
-      expect(details()!.open).toBe(false);
+      expect(container.querySelectorAll('.anx-tool-group')).toHaveLength(1);
+      expect(details()!.open).toBe(true);
+      expect(details()!.querySelector<HTMLDetailsElement>('.anx-step')?.open).toBe(false);
       expect(summary()).toBe('已查正文和笔记 · 2 次');
     },
   );
@@ -329,8 +333,8 @@ it('marks a stopped stream before history returns and never treats the placehold
   expect(container.textContent).not.toContain('已保留部分回复');
   expect(container.textContent).not.toContain('正在生成回复');
   expect(container.textContent).not.toContain('进行中');
-  expect(details()?.textContent).toContain('未确认完成');
-  expect(container.querySelectorAll('details')).toHaveLength(1);
+  expect(container.querySelector('[aria-label="工具过程"]')?.textContent).toContain('未确认完成');
+  expect(container.querySelectorAll('details')).toHaveLength(0);
   await act(async () => reply.check(async () => saved));
   expect(container.querySelector('[data-chat-row="streaming"]')).toBeNull();
   expect(container.querySelectorAll('details')).toHaveLength(1);
@@ -393,14 +397,13 @@ it('keeps public updates between independently expandable groups, preserving rep
   render([intro, book, book]);
   const first = groups()[0];
   expect(summary()).toBe('已查正文 · 2 次');
-  act(() => first.querySelector('summary')!.click());
+  expect(first.open).toBe(true);
   render([intro, book, book, update, lookup]);
   const second = groups()[1];
   expect(second.querySelector('summary')!.textContent).toBe('正在查笔记…');
   expect(groups()[0]).toBe(first);
   expect(first.open).toBe(true);
-  expect(second.open).toBe(false);
-  act(() => second.querySelector('summary')!.click());
+  expect(second.open).toBe(true);
   const steps = [intro, book, book, update, notes, update, progress('证据已齐。')];
   render(steps, '回答正文。', true);
   const bubble = container.querySelector('[data-chat-bubble]')!;
@@ -408,8 +411,11 @@ it('keeps public updates between independently expandable groups, preserving rep
   expect(groups()).toEqual([first, second]);
   expect([...bubble.querySelectorAll('[data-assistant-progress]')].map(e => e.textContent))
     .toEqual([intro.text, update.text, update.text, '证据已齐。']);
-  expect([...bubble.querySelectorAll('summary')].map(e => e.textContent)).toEqual(['已查正文 · 2 次', '已查笔记 · 1 次']);
-  expect(second.open).toBe(true);
+  expect([...bubble.querySelectorAll('.anx-tool-group > summary')].map(e => e.textContent)).toEqual(['已查正文 · 2 次', '已查笔记 · 1 次']);
+  expect(second.open).toBe(false);
+  expect(second.querySelector('details')).toBeNull();
+  act(() => second.querySelector('summary')!.click());
+  expect(second.textContent).toContain('他想留在这里。');
   act(() => first.querySelector('summary')!.click());
   expect(first.open).toBe(false);
   expect(second.open).toBe(true);

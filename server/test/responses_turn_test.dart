@@ -95,7 +95,16 @@ void main() {
     }
 
     for (var i = 1; i <= 12; i++) {
-      final latest = {'role': 'user', 'id': 'u-$i', 'content': 'question-$i'};
+      final chapter = switch (i) {
+        4 || 5 => 'chapter-alpha',
+        6 => 'chapter-beta',
+        _ => null
+      };
+      final latest = {
+        'role': 'user',
+        'id': 'u-$i',
+        'content': chapter == null ? 'question-$i' : '「quote-$i」\nquestion-$i'
+      };
       final previous = i > 1 ? await snapshot() : null;
       final saved = await send('ai/sessions/$chat', method: 'PUT', data: {
         if (previous != null) 'revision': previous['revision'],
@@ -113,23 +122,53 @@ void main() {
         'revision': saved['seq'],
         'messages': [latest],
         if (i == 2) 'selectedText': 'only-this-question',
+        if (chapter != null) ...{
+          'scope': 'current_chapter',
+          'chapterTitle': 'label-$chapter',
+          'chapterText': 'text-$chapter',
+          'selectedText': 'quote-$i',
+          'selectedChapter': 'label-$chapter',
+        },
       });
       expect(calls, hasLength(i));
       final req = calls.last;
       expect(req['store'], false);
       expect(req['prompt_cache_key'], matches(RegExp(r'^anx-[0-9a-f]{32}$')));
       expect(req['prompt_cache_key'], calls.first['prompt_cache_key']);
-      expect(req['instructions'], calls.first['instructions']);
+      expect(req, isNot(contains('instructions')));
+      expect(req['input'].first, calls.first['input'].first);
+      expect(req['input'].first['role'], 'developer');
+      expect(req['input'].first['content'], contains('Anx Reader'));
+      final input = req['input'] as List;
+      expect(input[1]['role'], 'user');
+      expect(input[1]['content'], contains('【当前书籍】'));
+      expect(input[i * 2], {'role': 'user', 'content': latest['content']});
       expect(jsonEncode(req).contains('only-this-question'), i == 2);
-      expect(req['input'], hasLength(i * 2 - 1));
+      expect(input, hasLength(i * 2 + 1 + (i == 2 ? 1 : 0)));
+      if (i == 2) {
+        expect(input.last['content'], contains('only-this-question'));
+        expect(input[1]['content'], isNot(contains('only-this-question')));
+      }
+      for (final name in ['chapter-alpha', 'chapter-beta']) {
+        expect('text-$name'.allMatches(jsonEncode(req)),
+            hasLength(chapter == name ? 1 : 0));
+      }
+      if (chapter != null) {
+        expect(input[1]['content'], contains('text-$chapter'));
+        expect(input[1]['content'], contains('标出的选文'));
+        expect('quote-$i'.allMatches(jsonEncode(req)), hasLength(1));
+      }
       if (i > 1) {
-        // All previous ordinary question/answer pairs are reusable. Only
-        // dynamic materials attached to the latest question may go away.
+        // Compare the entire request through the previous question, even
+        // after changing the chapter or removing a one-time separate quote.
         final last = calls[i - 2]['input'] as List;
-        expect((req['input'] as List).take(last.length - 1).toList(),
-            equals(last.take(last.length - 1).toList()));
+        expect(input.skip(2).take(i * 2 - 3), last.skip(2).take(i * 2 - 3));
+        if (![3, 4, 6, 7].contains(i)) {
+          expect(input.take(last.length), last);
+        }
       }
       final committed = await snapshot();
+      expect(jsonEncode(committed), isNot(contains('text-chapter-')));
       final usage = (committed['messages'] as List).last['usage'];
       expect(usage['inputTokens'], 10000 + i * 100);
       expect(usage['requestCount'], 1);

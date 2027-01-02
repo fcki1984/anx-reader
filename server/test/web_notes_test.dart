@@ -254,17 +254,17 @@ void main() {
     }
 
     final before = app.db.latestSeq;
-    await remove({...versions}..remove(child.noteKey), 409);
     await remove({...versions, saved.noteKey: 0}, 409);
     expect(app.db.latestSeq, before);
     final extra = await http.post(list,
         headers: b,
         body: jsonEncode({...mark, 'type': 'thought', 'replyTo': 'second'}));
     expect(extra.statusCode, 201);
-    await remove(versions, 409);
-    expect(app.db.listNotes().length, 5);
+    await remove({...versions}..remove(child.noteKey), 200);
+    expect(app.db.listNotes().length, 3);
+    expect(app.db.getNote(child.noteKey)!.record.toJson(), child.toJson());
     final third = jsonDecode(utf8.decode(extra.bodyBytes));
-    await remove({...versions, third['noteKey']: third['serverSeq']}, 200);
+    await remove({child.noteKey: versions[child.noteKey], third['noteKey']: third['serverSeq']}, 200);
     expect(app.db.listNotes().single.record.type, 'bookmark');
     expect(app.db.listNotes().single.record.color, '0.25');
     expect((await save([mark, root, reply]))['deleted'], 3);

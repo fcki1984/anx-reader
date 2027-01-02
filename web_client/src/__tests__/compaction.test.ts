@@ -16,7 +16,7 @@ import {
   saveCompression,
 } from '../api/compaction';
 import type { AiSession, CloudServicesConfig } from '../api/types';
-import { canCompress, compressionRoute, compressionSize, firstRequestInput } from '../api/compactionView';
+import { canCompress, compressionRoute, compressionSize } from '../api/compactionView';
 import {
   branchSummary,
   clearBranchSummary,
@@ -39,21 +39,6 @@ const session: AiSession = {
   ],
 };
 const settings = { ...compressionDefaults, enabled: true, recent: 1, recall: true };
-it('uses the first context window instead of summing every tool request', () => {
-  const usage = {
-    inputTokens: 11000,
-    requestCount: 2,
-    requests: [
-      { request: 1, inputTokens: 4300 },
-      { request: 2, inputTokens: 6700 },
-    ],
-  };
-  expect(firstRequestInput(usage)).toBe(4300);
-  expect(firstRequestInput({ ...usage, firstInputTokens: 4200 })).toBe(4200);
-  expect(firstRequestInput({ ...usage, requests: usage.requests.slice(1) })).toBeUndefined();
-  expect(firstRequestInput({ inputTokens: 4300, requestCount: 1 })).toBe(4300);
-  expect(firstRequestInput({ inputTokens: 11000 })).toBeUndefined();
-});
 const receipt = { revision: 42, messageId: 'last', configRevision: 9, recalled: [['question', 'first']] };
 const result = { ok: true, throughId: 'first', summary: 'background summary' };
 afterEach(() => {

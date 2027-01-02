@@ -26,6 +26,11 @@ aside[data-reader-overlay='sheet'] {
   border-radius: 18px 18px 0 0;
   overflow: hidden;
 }
+/* Leave room for the second heading row, error actions and send button
+   together in a short reader sheet. Keep the keyboard's own height limit. */
+aside[data-reader-overlay='sheet']:not([data-keyboard='true']):has(.anx-book-chat > [role='alert']) {
+  height: min(94%, max(50%, 360px));
+}
 aside[data-reader-overlay='sheet'][data-keyboard='true'] {
   position: fixed;
   top: var(--anx-keyboard-top);

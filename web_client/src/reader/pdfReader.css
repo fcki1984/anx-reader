@@ -33,120 +33,126 @@
   pointer-events: none;
   z-index: 1;
 }
-.anx-pdf,
-.anx-pdf-book {
+.anx-pdf, [data-pdf-reference] {
   container-type: inline-size;
 }
-
-/* The bar dimensions depend only on the space available to the book. A
-   delayed sync warning, jump history or long title must not add another row.
-   The book and its sidebar each own their controls, including split chat. */
 .anx-pdf-book {
-  --pdf-bar-height: calc(56px + env(safe-area-inset-top));
+  container: pdf-book / size;
 }
-.anx-pdf-book[data-pdf-rows='2'] {
-  --pdf-bar-height: calc(96px + env(safe-area-inset-top));
+
+/* Follow the width of the reading pane, including beside a reference or chat.
+   Reserve the same paper geometry while the floating bars are hidden. */
+.anx-pdf-book > * {
+  --pdf-bar-height: calc(56px + env(safe-area-inset-top));
+  --pdf-footer-height: calc(48px + env(safe-area-inset-bottom));
 }
 .anx-pdf-toolbar {
-  display: grid;
-  align-content: center;
+  display: flex;
+  align-items: center;
   height: var(--pdf-bar-height);
-  padding: env(safe-area-inset-top) 4px 0;
+  padding: env(safe-area-inset-top) 8px 0;
   background: var(--anx-surface-container);
   border-bottom: 1px solid var(--anx-outline-variant);
 }
-.anx-pdf-row {
+.anx-pdf-heading {
   display: flex;
+  flex: 1;
   align-items: center;
   min-width: 0;
-  justify-content: space-evenly;
+  gap: 4px;
 }
-.anx-pdf-title {
-  flex: 1 1 0;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
+.anx-pdf-actions {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(44px, 1fr));
+  gap: 4px;
 }
-.anx-pdf-row button,
-.anx-pdf-extra button,
-.anx-pdf-footer button {
+.anx-pdf-toolbar button,
+.anx-pdf-footer button,
+.anx-pdf-zoom button {
   flex: 0 0 auto;
   display: inline-flex;
   justify-content: center;
   align-items: center;
-  gap: 5px;
   min-width: 44px;
   min-height: 44px;
   font-size: 13px;
-  border-radius: 12px;
-}
-.anx-pdf-row button {
-  width: 44px;
+  border-radius: 50%;
   white-space: nowrap;
 }
-.anx-pdf-row [data-pdf-tool='fit'] { font-variant-numeric: tabular-nums; }
-.anx-pdf-row [data-caption] { width: auto; padding-inline: 8px; }
-.anx-pdf-row button:hover,
-.anx-pdf-extra button:hover,
-.anx-pdf-row button:is([aria-expanded='true'], [aria-pressed='true']),
-.anx-pdf-extra button:is([aria-expanded='true'], [aria-pressed='true']) {
+.anx-pdf-actions > button { width: 100%; }
+.anx-pdf-zoom {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: center;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.anx-pdf-zoom button { border-radius: 12px; }
+.anx-pdf-zoom button:disabled { opacity: .4; }
+.anx-pdf-toolbar button:hover,
+.anx-pdf-zoom button:enabled:hover,
+.anx-pdf-toolbar button:is([aria-expanded='true'], [aria-pressed='true']),
+.anx-pdf-zoom [aria-pressed='true'] {
   color: var(--anx-on-primary-container);
   background: var(--anx-primary-container);
 }
-.anx-pdf-row button:focus-visible,
-.anx-pdf-extra button:focus-visible {
-  outline: 2px solid var(--anx-primary);
-  outline-offset: -2px;
-}
-.anx-pdf-extra {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  overflow-y: auto;
-  min-height: 44px;
-  border-block: 1px solid var(--anx-outline-variant);
-}
-.anx-pdf-extra button {
-  justify-content: start;
-  padding-inline: 8px;
-  text-align: left;
-}
 .anx-pdf-footer {
-  height: calc(48px + env(safe-area-inset-bottom));
+  height: var(--pdf-footer-height);
   padding-bottom: env(safe-area-inset-bottom);
 }
-.anx-pdf-footer input {
-  min-height: 44px;
-}
+.anx-pdf-footer input { min-height: 44px; }
 .anx-pdf-viewport {
-  /* Toolbar visibility must not change the paper size or scroll position. */
-  margin-bottom: calc(48px + env(safe-area-inset-bottom));
+  margin-bottom: var(--pdf-footer-height);
   padding-block: calc(var(--pdf-bar-height) + 4px) 10px;
   scroll-padding-block: calc(var(--pdf-bar-height) + 4px) 10px;
 }
 .anx-pdf-notices {
   position: absolute;
-  inset: auto 0 calc(3.5rem + env(safe-area-inset-bottom));
+  inset: auto 0 calc(var(--pdf-footer-height) + 8px);
   z-index: 19;
 }
-.anx-pdf-notices > .anx-reader-drafts {
-  position: static;
-}
+.anx-pdf-notices > .anx-reader-drafts { position: static; }
 .anx-pdf-book > [data-speech-bar] {
   position: absolute;
   max-width: min(94%, 42rem);
-  max-height: min(75dvh, calc(100% - var(--pdf-bar-height) - 74px));
+  max-height: min(75dvh, max(96px, calc(100% - var(--pdf-bar-height) - var(--pdf-footer-height) - 16px)));
+  bottom: calc(var(--pdf-footer-height) + 8px);
 }
-.anx-pdf-book:is([inert], [data-region-mode]) > [data-speech-bar] {
-  display: none;
-}
+.anx-pdf-book:is([inert], [data-region-mode]) > [data-speech-bar] { display: none; }
 .anx-pdf-viewport[data-unlock] {
   margin-bottom: 0;
   padding-block: 16px;
-  scroll-padding-block: 16px;
 }
-@container (max-width: 569px) {
-  .anx-pdf-title { display: none; }
+@container pdf-book (max-width: 719px) {
+  .anx-pdf-book > * { --pdf-bar-height: calc(96px + env(safe-area-inset-top)); }
+  .anx-pdf-toolbar { flex-direction: column; justify-content: center; align-items: stretch; }
+  .anx-pdf-heading { flex: 0 0 44px; }
+  .anx-pdf-actions { gap: 0; }
   .anx-pdf-footer { padding-inline: 4px; gap: 4px; }
+}
+@container pdf-book (max-width: 540px) {
+  .anx-pdf-book > * {
+    --pdf-bar-height: calc(140px + env(safe-area-inset-top));
+    --pdf-footer-height: calc(92px + env(safe-area-inset-bottom));
+  }
+  .anx-pdf-actions { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .anx-pdf-footer { flex-wrap: wrap; row-gap: 0; }
+  .anx-pdf-footer .anx-pdf-zoom { flex-basis: 100%; }
+}
+/* A short stacked pane may be smaller than the controls themselves. Keep
+   the paper readable and allow the bars to float above it on these screens. */
+@container pdf-book (max-height: 365px) {
+  .anx-pdf-viewport:not([data-unlock]) {
+    margin-bottom: min(var(--pdf-footer-height), 15cqh);
+    padding-block-start: min(calc(var(--pdf-bar-height) + 4px), 20cqh);
+    scroll-padding-block-start: min(calc(var(--pdf-bar-height) + 4px), 20cqh);
+  }
+  .anx-pdf-top { max-height: calc(100% - var(--pdf-footer-height)); overflow-y: auto; }
+}
+.anx-pdf-reference-footer { gap: 4px; }
+@container (max-width: 540px) {
+  .anx-pdf-reference-footer { flex-wrap: wrap; row-gap: 0; }
+  .anx-pdf-reference-footer .anx-pdf-zoom { flex-basis: 100%; }
 }
 @container (max-width: 720px) {
   .anx-pdf-panel {

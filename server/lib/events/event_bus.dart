@@ -90,6 +90,14 @@ class CloudEventBus {
     }
   }
 
+  // The Web cabinet view is not a native book move. Never advance the
+  // native cursor or expose book keys, names or placements in this event.
+  void publishCabinets(int revision) {
+    for (final client in _clients.keys.toList()) {
+      if (!client.isClosed) client.add('event: cabinets\ndata: $revision\n\n');
+    }
+  }
+
   // Status changes such as retrying, failing or marking a reply as read
   // have no chat revision of their own. Notify sibling tabs without
   // advancing the sync cursor or sending titles, questions or locators.

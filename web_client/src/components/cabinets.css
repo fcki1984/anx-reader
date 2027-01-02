@@ -1,0 +1,42 @@
+.anx-grid-book {
+  container: book-tile / inline-size;
+}
+@container book-tile (max-width: 122px) {
+  /* At the minimum cover size keep the progress and menu on one line. */
+  .anx-grid-cabinet > button {
+    position: absolute;
+    top: 0.25rem;
+    right: 0.25rem;
+    color: var(--anx-on-surface);
+    background-color: var(--anx-surface);
+    border-radius: 999px;
+    min-height: 2rem;
+    width: 2rem;
+  }
+}
+.anx-cabinet-tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-block-end: 1px solid var(--anx-outline-variant);
+}
+.anx-cabinet-tabs button {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  max-width: 80%;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 2px solid transparent;
+}
+.anx-cabinet-tabs button[aria-pressed='true'] {
+  color: var(--anx-primary);
+  border-bottom-color: var(--anx-primary);
+  font-weight: 600;
+}
+@media (max-width: 600px) {
+  .anx-cabinet-tabs button {
+    padding-inline: 0.5rem;
+  }
+}

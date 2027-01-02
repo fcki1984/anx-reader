@@ -194,13 +194,22 @@ class IndexSchedule {
           if (state != 'failed') _failures++;
           _next = retryAt(now, next, _failures);
         }
-        if (state != 'busy')
-          logs?.record(LogCategory.search,
-              durationMs: watch.elapsedMilliseconds,
-              cancelled: state == 'interrupted',
-              code: last['state'] == 'complete' || state == 'interrupted'
-                  ? null
-                  : 'failed');
+        final result = last['state'];
+        logs?.record(LogCategory.search,
+            operation: LogOperation.scheduleIndex,
+            durationMs: watch.elapsedMilliseconds,
+            cancelled: result == 'interrupted',
+            level: const {'busy', 'partial', 'modelUnavailable'}.contains(result)
+                ? LogLevel.warning
+                : null,
+            code: switch (result) {
+              'complete' => null,
+              'busy' => 'index_busy',
+              'partial' => 'index_partial',
+              'interrupted' => 'index_paused',
+              'modelUnavailable' => 'index_model',
+              _ => 'failed',
+            });
       }
       _arm();
     }

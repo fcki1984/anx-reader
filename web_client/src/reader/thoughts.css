@@ -1,0 +1,93 @@
+.anx-thought-panel {
+  container: thought / inline-size;
+  background: var(--anx-surface);
+  color: var(--anx-on-surface);
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.anx-thought-quote,
+.anx-thought-actions,
+.anx-thought-composer {
+  background: var(--anx-surface-container);
+}
+.anx-thought-flow { padding: 10px 20px; }
+.anx-thought-message {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 9px;
+  border-radius: 10px;
+  padding-block: 8px;
+}
+.anx-thought-message[data-selected] {
+  background: color-mix(in srgb, var(--anx-primary-container) 75%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--anx-primary-container) 75%, transparent);
+}
+.anx-thought-message p { line-height: 1.78; }
+.anx-thought-mark,
+.anx-thought-more,
+.anx-thought-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 9px;
+}
+.anx-thought-mark {
+  width: 29px;
+  height: 29px;
+  margin-top: 4px;
+  background: var(--anx-primary-container);
+  color: var(--anx-on-primary-container);
+}
+.anx-thought-message[data-ai] .anx-thought-mark {
+  background: color-mix(in srgb, #26a37d 17%, var(--anx-surface));
+  color: color-mix(in srgb, #128566 65%, var(--anx-on-surface));
+}
+.anx-thought-more,
+.anx-thought-actions button {
+  min-height: 36px;
+  min-width: 36px;
+  padding: 4px 8px;
+}
+.anx-thought-more { color: var(--anx-on-surface-variant); }
+.anx-thought-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+  border-radius: 10px;
+  margin-bottom: 6px;
+  padding: 4px 7px;
+}
+.anx-thought-more:hover,
+.anx-thought-actions button:hover {
+  background: var(--anx-primary-container);
+}
+.anx-thought-composer {
+  border-radius: 20px;
+  border: 1px solid var(--anx-outline-variant);
+  padding: 5px 5px 5px 9px;
+}
+.anx-thought-composer:focus-within { border-color: var(--anx-primary); }
+.anx-thought-composer .anx-message-input {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  border-radius: 6px;
+}
+.anx-thought-composer .anx-message-input :is(textarea, .anx-message-format) {
+  min-height: 44px;
+  padding-inline-start: 3px;
+}
+@container thought (width < 440px) {
+  .anx-thought-flow { padding: 5px 13px; }
+  .anx-thought-message { grid-template-columns: 24px minmax(0, 1fr); gap: 8px; padding-block: 6px; }
+  .anx-thought-mark { width: 24px; height: 24px; margin-top: 6px; }
+  .anx-thought-actions { padding: 4px; gap: 3px; }
+}
+@media (pointer: coarse) {
+  .anx-thought-more, .anx-thought-actions button { min-width: 44px; min-height: 44px; }
+  .anx-thought-mark { margin-top: 8px; }
+}

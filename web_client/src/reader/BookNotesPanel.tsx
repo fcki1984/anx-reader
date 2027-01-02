@@ -1,3 +1,4 @@
+import { ThoughtPreview } from '../components/ThoughtPreview';
 import { notify } from '../components/Notifications';
 import { Highlighter, MessageSquare, Trash2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -6,7 +7,7 @@ import { api } from '../api/client';
 import type { CloudBook, CloudNote } from '../api/types';
 import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { useSharedPreferences } from '../theme/sharedPreferences';
-import { categories, isCategory, sortNotes, type Category } from '../utils/noteList';
+import { categories, discussionRows, isCategory, sortNotes, type Category } from '../utils/noteList';
 import { describeNoteLocation } from '../utils/notesExport';
 import { bookmarkLabel, recoverPdfBookmark } from './bookmarkProgress';
 import { decodePdfRegionAnchor, extractPdfPageNumber, isIndependentNote } from './locators';
@@ -125,6 +126,7 @@ export function BookNotesPanel({
       desc,
     );
   }, [active, book, filter, sort, desc]);
+  const rows = useMemo(() => discussionRows(matched, active, filter.query), [matched, active, filter.query]);
   const preview = previewKey && active.find((n) => n.noteKey === previewKey);
   const page = preview && pdf ? extractPdfPageNumber(preview.cfi) : null;
   const readable =
@@ -263,7 +265,7 @@ export function BookNotesPanel({
             )}
           </div>
         )}
-        {matched.slice(0, view.limit).map((n) => {
+        {rows.slice(0, view.limit).map(({ note: n, hits, total }) => {
           const p = pdf && extractPdfPageNumber(n.cfi);
           const region = !!pdf && !!decodePdfRegionAnchor(n.cfi);
           const recovered = pdf && recoverPdfBookmark(book, n, pdf.pages);
@@ -311,7 +313,7 @@ export function BookNotesPanel({
                 {bookmark ? (
                   <BookmarkDeleteButton note={n} />
                 ) : (
-                  pdf && (
+                  pdf && !n.isThought && (
                     <button
                       className="p-2"
                       title="删除"
@@ -325,7 +327,7 @@ export function BookNotesPanel({
                   )
                 )}
               </div>
-              <button onClick={() => setPreviewKey(n.noteKey)} className="block w-full text-left">
+              <button onClick={() => n.isThought ? onDiscuss(n) : setPreviewKey(n.noteKey)} className="block w-full text-left">
                 {region && <PdfRegionThumbnail bookKey={book.bookKey} cfi={n.cfi} />}
                 <span
                   className="line-clamp-3 border-l-3 pl-2 leading-relaxed"
@@ -335,11 +337,14 @@ export function BookNotesPanel({
                 >
                   {n.content}
                 </span>
-                {n.readerNote && (
+                {!n.isThought && n.readerNote && (
                   <span className="mt-1.5 line-clamp-3 whitespace-pre-wrap font-medium">{n.readerNote}</span>
                 )}
                 {n.hasConflict && <span className="text-amber-600">存在冲突</span>}
               </button>
+              {n.isThought && (
+                <ThoughtPreview note={n} hits={hits} total={total} query={filter.query} open={onDiscuss}/>
+              )}
               {pdf && recovered !== undefined && (
                 <button
                   className="mt-1 p-1 text-xs text-[var(--anx-primary)]"
@@ -351,7 +356,7 @@ export function BookNotesPanel({
             </div>
           );
         })}
-        {matched.length > view.limit && (
+        {rows.length > view.limit && (
           <button className={control} onClick={view.more}>
             加载更多笔记
           </button>

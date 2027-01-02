@@ -187,47 +187,6 @@ class PdfOcrEngine {
     return result;
   }
 
-  Future<({List<Map<String, dynamic>> bubbles, int skipped})> translateComic(
-      Uint8List png, String language) async {
-    final answer = await _vision(
-        png,
-        'Translate comic speech bubbles and captions to $language in reading order. '
-        'Return only a JSON array, one object per distinct balloon or caption. '
-        'Use "text" (concise complete translation, no added numbers), '
-        '"source" (original text), "box" (largest usable rectangular interior '
-        'of this balloon or caption, including blank space but excluding '
-        'borders, tails, art and adjacent balloons), and "sourceBox" '
-        '(tight bounds of the original lettering). For unframed subtitles '
-        'use only nearby blank space in "box", or null if none is clear. '
-        'Both boxes use [left,top,right,bottom] in integer coordinates from '
-        '0 to 1000 relative to this image, origin top left. Use null for '
-        'uncertain positions and [] if there is no text.');
-    final items = jsonDecode(answer
-        .replaceFirst(RegExp(r'^```(?:json)?\s*'), '')
-        .replaceFirst(RegExp(r'\s*```$'), ''));
-    if (items is! List) throw const FormatException();
-    final bubbles = <Map<String, dynamic>>[];
-    for (final item in items) {
-      if (item is! Map) continue;
-      final text = item['text'], source = item['source'];
-      if (text is! String || text.trim().isEmpty) continue;
-      final bubble = <String, dynamic>{
-        'text': text.trim(),
-        if (source is String) 'source': source.trim(),
-      };
-      // A bad coordinate must not discard the readable transcript.
-      for (final key in ['box', 'sourceBox']) {
-        if (item[key] case [num l, num t, num r, num b]
-            when l >= 0 && t >= 0 && r <= 1000 && b <= 1000 && l < r && t < b) {
-          bubble[key] = [l / 1000, t / 1000, r / 1000, b / 1000];
-        }
-      }
-      bubbles.add(bubble);
-    }
-    if (items.isNotEmpty && bubbles.isEmpty) throw const FormatException();
-    return (bubbles: bubbles, skipped: items.length - bubbles.length);
-  }
-
   Future<String> _vision(Uint8List png, String prompt) async {
     final client = http.Client();
     final answer = StringBuffer();

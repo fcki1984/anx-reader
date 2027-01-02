@@ -138,7 +138,7 @@ it('uses the dedicated mark route and patches both views only with the preserved
     expect(qc.getQueryData<{ notes: CloudNote[] }>(key)?.notes).toEqual([preserved, rootPost, reply]);
 });
 
-it('cancels a pending branch removal on disconnect without a local write, HTTP DELETE or fake success', async () => {
+it('cancels a pending message removal on disconnect without a local write, HTTP DELETE or fake success', async () => {
   vi.useFakeTimers();
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
   const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ turns: [] }));
@@ -146,9 +146,14 @@ it('cancels a pending branch removal on disconnect without a local write, HTTP D
   await mount([rootPost, reply]);
   expect(send).toHaveBeenCalledExactlyOnceWith(floorUrl, expect.objectContaining({ method: 'GET' }));
   send.mockClear();
-  const remove = el.querySelector<HTMLButtonElement>('[data-thread-note="original"] button[title="删除"]')!;
-  await act(async () => remove.click());
-  expect(confirm.mock.calls[0][0]).toContain('1 条回复');
+  const row = el.querySelector('[data-thread-note="original"]')!;
+  await act(async () => row.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click());
+  await act(async () => row.querySelector<HTMLButtonElement>('button[title="删除"]')!.click());
+  expect(row.textContent).toContain('只删除这条消息？');
+  await act(async () => button('删除').click());
+  expect(confirm).not.toHaveBeenCalled();
+  expect(el.textContent).not.toContain('独立想法');
+  expect(el.textContent).toContain('回复内容');
   expect(el.textContent).toContain('即将删除想法');
   expect(el.textContent).not.toContain('想法已删除');
   expect(button('撤销 (10 秒)')).toBeTruthy();

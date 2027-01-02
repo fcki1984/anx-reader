@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { noteReceiptEvent, readingOutbox, type ReadingWrite } from '../api/readingOutbox';
 import { api, outbox, shelfChapter } from '../api/client';
 import { resetCloudState } from '../api/cloudState';
-import type { CloudBook } from '../api/types';
+import type { CloudBook, CloudNote } from '../api/types';
 import { useReadingClock } from '../reader/useReadingClock';
 
 import { endCloudVisit, resumeCloud } from '../api/cloudConnection';
@@ -78,7 +78,7 @@ it('cancels the undo window on disconnect; reconnecting before its deadline neve
   const send = vi.fn();
   const writer = readingOutbox(() => 'connected', send);
   const result = expect(
-    writer.save({ kind: 'edit', key: 'note', base: 7, body: { branch: {}, readerNote: 'edit' } }),
+    writer.save({ kind: 'edit', key: 'note', base: 7, original: { isThought: true } as CloudNote, body: { readerNote: 'edit' } }),
   ).rejects.toThrow('已取消');
   expect(writer.pending()).toHaveLength(1);
   await vi.advanceTimersByTimeAsync(9000);
@@ -235,7 +235,8 @@ it.each(['edit', 'delete'] as const)(
       kind,
       key: 'same',
       base: 7,
-      body: { branch: {}, ...(kind === 'edit' ? { readerNote: 'new' } : {}) },
+      original: { isThought: true } as CloudNote,
+      body: kind === 'edit' ? { readerNote: 'new' } : undefined,
     };
     const done = vi.fn();
     const result = writer.save(action).then(done);
@@ -255,3 +256,48 @@ it.each(['edit', 'delete'] as const)(
     expect(localStorage.length).toBe(0);
   },
 );
+
+it('flushes only the invited passage, waiting for each receipt even if its undo window expired', async () => {
+  vi.useFakeTimers();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const send = vi.fn(async (url: string, init: RequestInit) => {
+    await gate;
+    expect(init.body).toBeUndefined();
+    return { ok: true, noteKey: url.split('/').at(-1), seq: 10 };
+  });
+  const writer = readingOutbox(() => 'cloud', send);
+  const remove = (key: string, bookKey: string, cfi: string) => writer.save({
+    kind: 'delete', key, base: 1, original: { isThought: true, bookKey, cfi } as CloudNote,
+  });
+  const earlier = remove('earlier', 'book', 'here');
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(send).toHaveBeenCalledOnce();
+  const next = remove('next', 'book', 'here');
+  const unrelated = expect(remove('other', 'book', 'away')).rejects.toThrow('已取消');
+  const foreign = expect(remove('foreign', 'other', 'here')).rejects.toThrow('已取消');
+  const done = vi.fn();
+  const flush = writer.flushThoughts('book', 'here').then(done);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(done).not.toHaveBeenCalled();
+  expect(send.mock.calls.map(([url]) => url)).toEqual(['/api/notes/earlier', '/api/notes/next']);
+  release();
+  await Promise.all([earlier, next, flush]);
+  expect(done).toHaveBeenCalledOnce();
+  expect(writer.pending().map(w => w.key)).toEqual(['other', 'foreign']);
+  for (const w of writer.pending()) writer.discard(w.id);
+  await Promise.all([unrelated, foreign]);
+});
+
+it('rejects invitation preparation on an unconfirmed change instead of using stale text', async () => {
+  const writer = readingOutbox(() => 'cloud', async () => { throw Error('stale'); });
+  const save = writer.save({
+    kind: 'edit', key: 'n', base: 1, body: { readerNote: 'modified' },
+    original: { isThought: true, bookKey: 'book', cfi: 'anchor' } as CloudNote,
+  });
+  await Promise.all([
+    expect(save).rejects.toThrow('stale'),
+    expect(writer.flushThoughts('book', 'anchor')).rejects.toThrow('stale'),
+  ]);
+  expect(writer.pending()).toEqual([]);
+});

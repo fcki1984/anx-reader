@@ -579,6 +579,86 @@ void main() {
     'effort': 'high',
   };
   const key = 'prompt_cache_key', temp = 'temperature';
+  for (final (status, error, fallback) in [
+    (
+      400,
+      {'param': 'input[0].role', 'message': "Invalid value: 'developer'."},
+      true
+    ),
+    (
+      422,
+      {'param': 'instructions', 'code': 'missing_required_parameter'},
+      true
+    ),
+    (400, {'param': 'tools', 'message': 'Unsupported developer role'}, false),
+    (400, {'param': 'input', 'message': 'Invalid input'}, false),
+    (400, {'message': 'Invalid developer credentials'}, false),
+    (
+      429,
+      {'param': 'input[0].role', 'message': 'Unsupported developer role'},
+      false
+    ),
+  ]) {
+    test('Responses $status $error only retries a rejected instruction format',
+        () async {
+      final requests = <Json>[];
+      final client = MockClient((req) async {
+        final Json frame = jsonDecode(utf8.decode(req.bodyBytes));
+        requests.add(frame);
+        expect(frame[key], 'anx-fixture');
+        expect(frame['store'], isFalse);
+        expect(frame, isNot(contains('cache_control')));
+        final input = frame['input'] as List;
+        final start = requests.length == 1 ? 1 : 0;
+        expect(input[start], {'role': 'user', 'content': 'inline-prompt'});
+        expect(input[start + 1], messages.single);
+        expect(input[start + 2]['content'], contains('only-this-turn'));
+        if (requests.length == 1) {
+          expect(input.first, {'role': 'developer', 'content': 'fixture'});
+          expect(frame, isNot(contains('instructions')));
+          return http.Response(jsonEncode({'error': error}), status);
+        }
+        expect(frame['instructions'], 'fixture');
+        final calls =
+            requests.length == 2 ? [toolCall('read', 'calculator')] : <Json>[];
+        return http.Response(jsonEncode(modelFrame('responses', calls)), 200);
+      });
+      addTearDown(client.close);
+      final usage = ModelUsage();
+      final answer = StringBuffer();
+      var tools = 0;
+      final run = streamModel(client,
+          provider: alias,
+          systemPrompt: 'fixture',
+          messages: messages,
+          userPreamble: const ['inline-prompt'],
+          turnContext: 'only-this-turn',
+          promptCacheKey: 'anx-fixture',
+          chatTurn: true,
+          usage: usage,
+          tools: {
+            'calculator': ReaderTool.structured('calculate', {}, (_) async {
+              tools++;
+              return {'result': 42};
+            })
+          },
+          onDelta: answer.write);
+      if (fallback) {
+        await run;
+        expect(answer.toString(), 'done');
+        expect(requests, hasLength(3));
+        expect((requests.last['input'] as List).take(3), requests[1]['input']);
+        expect(usage.totals['requestCount'], 2);
+        expect(tools, 1);
+      } else {
+        await expectLater(run, throwsA(isA<AiFailure>()));
+        expect(requests, hasLength(1));
+        expect(usage.totals['requestCount'], 0);
+        expect(tools, 0);
+      }
+    });
+  }
+
   for (final status in [400, 422]) {
     for (final rejected in [
       [

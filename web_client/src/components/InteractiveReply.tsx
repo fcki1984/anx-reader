@@ -1,8 +1,10 @@
-import { useMemo, useRef, useState } from 'react';
+import { Expand, FileText, Minimize2 } from 'lucide-react';
+import { ChatFormatContext, defaultFormat } from './chatFormat';
+import { useContext, useMemo, useRef, useState } from 'react';
 import type { AiChatMessage, AiCitation } from '../api/types';
 import { ReadingMarkdown } from './ReadingMarkdown';
 import { cardExport, citationIndex, citationNumbers, replyBlocks, type Item, type ListBlock } from './replyBlocks';
-import { useTurnBlock } from './turnBlocks';
+import { useTurnBlock, useTurnDisclosure } from './turnBlocks';
 
 type Controls = { onPick?: (text: string) => void; onCite: (citation: AiCitation) => void };
 type Sources = { citations: ReturnType<typeof citationIndex>; onCite: Controls['onCite'] };
@@ -16,15 +18,18 @@ export function InteractiveReply({
   onCite,
   book,
 }: Controls & { message: AiChatMessage; book?: boolean }) {
-  const interactive = message.role === 'assistant' && !message.interruption;
+  const format = useContext(ChatFormatContext) ?? defaultFormat;
+  const render = message.role === 'user' ? format.markdownUser : format.markdownAnswer;
+  const interactive = render && message.role === 'assistant' && message.id !== 'streaming' && !message.interruption;
   const blocks = useMemo(
-    () => (interactive ? replyBlocks(message.content) : []),
+    () => replyBlocks(message.content, interactive),
     [interactive, message.content],
   );
   const citations = useMemo(() => citationIndex(message.citations), [message.citations]);
-  if (!interactive) return <ReadingMarkdown text={message.content} book={book} />;
   return blocks.map((block, i) => {
-    if (block.kind === 'markdown') return <ReadingMarkdown key={i} text={block.text} book={book} />;
+    if (block.kind === 'file') return <FilePreview key={i} name={block.name} text={block.text} book={book} />;
+    if (block.kind === 'markdown') return render ? <ReadingMarkdown key={i} text={block.text} book={book} />
+      : <div key={i} className="anx-chat-raw">{block.text}</div>;
     if (block.kind === 'text')
       return (
         <div key={i} className="whitespace-pre-wrap">
@@ -41,6 +46,26 @@ export function InteractiveReply({
       />
     );
   });
+}
+
+function FilePreview({ name, text, book }: { name: string; text: string; book?: boolean }) {
+  const { ref, open, preview, show } = useTurnDisclosure(true);
+  const [expanded, expand] = useState(false);
+  const full = expanded || preview;
+  return <div ref={ref} className="anx-reply-file" data-turn-folded={!open || !full || undefined}>
+    <div className="anx-file-heading">
+      <button type="button" title={name} onClick={() => show(!open)} aria-expanded={open}>
+        <FileText size={16} /><span>{name}</span>
+      </button>
+      <button type="button" aria-label={full && open ? '缩小预览' : '展开文件预览'} aria-expanded={full && open}
+        onClick={() => { expand(!open || !full); show(true); }}>
+        {full && open ? <Minimize2 size={16} /> : <Expand size={16} />}
+      </button>
+    </div>
+    <div className="anx-file-preview" hidden={!open} data-turn-findable="" data-expanded={full} tabIndex={0}>
+      <ReadingMarkdown text={text} book={book} preview />
+    </div>
+  </div>;
 }
 
 type Preview = Pick<ReturnType<typeof useTurnBlock>, 'preview' | 'clear'>;

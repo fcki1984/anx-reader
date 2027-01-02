@@ -151,7 +151,10 @@ export async function testReaderActions({ page, click, ready, shot, notes, write
     }),
   );
   assert.equal(await button('暂存为出处').count(), 0);
+  assert.equal(await button('从选中处朗读').count(), 0);
+  await click('更多');
   assert.equal(await button('从选中处朗读').count(), 1);
+  await click('更多');
   await shot('pdf-selection');
   await click('复制');
   await menu
@@ -163,6 +166,7 @@ export async function testReaderActions({ page, click, ready, shot, notes, write
   await menu.waitFor({ state: 'hidden' });
   assert.equal(await page.evaluate(() => window.copied), '海上明月');
   await selectPdf();
+  await click('更多');
   await click('网页搜索');
   assert.equal(await menu.locator('a').count(), 0);
   assert.equal(await page.evaluate(() => window.opened.length), 0);
@@ -188,7 +192,8 @@ export async function testReaderActions({ page, click, ready, shot, notes, write
   assert.equal(await button('翻译').getAttribute('aria-pressed'), 'false');
   assert.deepEqual(requests[0].texts, ['海上明月']);
   assert.equal(requests[1].text, '海上明月');
-  assert(requests[1].context.includes('海上明月海上明月'));
+  assert.equal(requests[1].context.before, '海上明月');
+  assert(requests[1].context.after.trimStart().startsWith('中文检索第三节'));
   assert.equal(requests.length, 2);
   await shot('pdf-explain');
   await click('关闭结果');
@@ -256,11 +261,12 @@ export async function testReaderActions({ page, click, ready, shot, notes, write
   await click('结束并排阅读');
   await page.locator('[data-thread-note]').getByText('核对原书', { exact: true }).waitFor();
   assert.equal(await jump.inputValue(), '2');
-  await button('回复').click();
+  assert.equal(await button('回复').count(), 0);
   await page.getByTestId('thought-input').fill('保留这条回复');
   await button('发送想法').click();
   await page.locator('[data-thread-note]').getByText('保留这条回复', { exact: true }).waitFor();
   await delay(350);
+  await page.getByLabel('第 1 条消息的更多操作').click();
   await page.getByTitle('编辑', { exact: true }).first().click();
   await button('更换出处').click();
   await page
@@ -285,6 +291,7 @@ export async function testReaderActions({ page, click, ready, shot, notes, write
   await dialog.waitFor({ state: 'hidden' });
   assert.equal(await jump.inputValue(), '2');
   assert.equal(writes.length, originalCount);
+  await page.getByLabel('第 1 条消息的更多操作').click();
   await page.getByTitle('编辑', { exact: true }).first().click();
   await button('移除出处').click();
   await button('保存').click();
@@ -327,6 +334,7 @@ export async function testReaderActions({ page, click, ready, shot, notes, write
   await dialog.waitFor({ state: 'hidden' });
   await page.locator('[data-thread-note]').getByText('参阅图册', { exact: true }).waitFor();
   assert.equal(writes.length, count);
+  await page.getByLabel('第 1 条消息的更多操作').click();
   await page.getByTitle('编辑', { exact: true }).first().click();
   await button('更换出处').click();
   await dialog.getByRole('button', { name: /框选区域测试/ }).click();
@@ -353,7 +361,7 @@ export async function testReaderActions({ page, click, ready, shot, notes, write
     await menu.evaluate((el) => {
       const buttons = [...el.querySelectorAll('button')];
       return (
-        buttons.length === 10 &&
+        buttons.length === 13 &&
         el.scrollWidth <= el.clientWidth + 1 &&
         buttons.every(
           (b) =>
@@ -366,13 +374,14 @@ export async function testReaderActions({ page, click, ready, shot, notes, write
       );
     }),
   );
+  await click('更多');
   await click('网页搜索');
   assert.equal(await page.getByLabel('网页搜索引擎').inputValue(), '必应');
   await click('解释');
   await menu.getByText('月亮', { exact: true }).waitFor();
   await shot('pdf-icons');
   await click('更多');
-  await click('摘录分享卡');
+  await click('摘录卡');
   await button('复制摘录文本').waitFor();
   await button('下载 PNG').waitFor();
   await page.keyboard.press('Escape');

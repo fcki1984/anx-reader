@@ -175,7 +175,12 @@ try {
     return next;
   };
 
-  if (process.env.CHECK_SEARCH_RETRY) {
+  if (process.env.CHECK_FLAT_THOUGHTS) {
+    const { checkFlatThoughts } = await import('./cloud_browser_flat_thoughts.mjs');
+    await checkFlatThoughts({ page, read, api, headers, address, wait, snap, url, freshReader });
+    assert.deepEqual(errors, []);
+    console.log('PASS flat thoughts with no page errors, unexpected AI errors or external traffic');
+  } else if (process.env.CHECK_SEARCH_RETRY) {
     const { checkSearchRetry } = await import('./cloud_browser_search_retry.mjs');
     await checkSearchRetry({ page, read, api, headers, wait, snap, url });
     assert.deepEqual(errors, []);
@@ -372,7 +377,7 @@ try {
   console.log('PASS automatic titles pause on endpoint change; separate suggestions follow the cloud default');
   await snap('settings');
   assert.equal(hits.length, 0);
-  await tab('AI 对话');
+  await tab('AI 会话');
   const ai = page.getByTestId('ai-chat-input');
   await ai.fill('观察这张图片，有哪些线索？');
   await page
@@ -443,7 +448,7 @@ try {
   await titleSwitch.uncheck();
   await changeAiItem('智能追问建议');
   await suggestionSelect.selectOption('');
-  await tab('AI 对话');
+  await tab('AI 会话');
   await page.locator('summary[aria-label=回答操作]').last().waitFor();
   await ai.fill('稍后再发送的草稿');
   await page.locator('summary[aria-label=回答操作]').last().press('Enter');
@@ -561,7 +566,7 @@ try {
   assert.deepEqual(await custom(), { [original.id]: modified.revision });
   await enabled.uncheck();
   assert.deepEqual(await custom(), {});
-  await tab('AI 对话');
+  await tab('AI 会话');
   assert.equal(hits.length, 9);
   console.log(
     'PASS 8 built-in methods, custom skill off until enabled for this library, edit invalidates trust, disable without model calls',

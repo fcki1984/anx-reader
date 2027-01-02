@@ -14,10 +14,6 @@ export function fixtures(books) {
   }
   return (req, path) => {
     const key = path.split('/')[3];
-    if (path === '/api/comics/translation') {
-      assert.equal(req.method(), 'GET');
-      return { json: { label: 'Synthetic, never called' } };
-    }
     if (!prefs.has(key)) return;
     if (path === '/api/books/' + key + '/preferences') {
       if (req.method() === 'PATCH') Object.assign(prefs.get(key), req.postDataJSON().patch);
@@ -93,9 +89,10 @@ export async function check({ page, ready, click, shot, writes, opened, books, o
   await page.keyboard.press('ArrowLeft');
   await checkPage(ref, 6);
   await checkPage(main, 2);
+  await button(ref, '缩放').click();
   await button(ref, '放大').click();
-  assert.equal(await button(ref, '恢复原始大小').innerText(), '125%');
-  assert.equal(await button(main, '恢复原始大小').innerText(), '100%');
+  assert.equal(await button(ref, '恢复原始大小').innerText(), '125% · 还原');
+  assert.equal(await button(main, '恢复原始大小').count(), 0);
   await button(ref, '恢复原始大小').click();
   await button(ref, '旋转漫画').click();
   await ref.getByText('顺时针旋转 90°').click();
@@ -123,17 +120,22 @@ export async function check({ page, ready, click, shot, writes, opened, books, o
   await wheel(ref, 160);
   const offset = await ref.getByTestId('comic-viewport').evaluate(el => el.scrollTop);
   await shot('comic-strip');
-  await button(ref, '漫画翻译').click();
-  const crop = page.getByRole('dialog', { name: '漫画翻译' });
-  await crop.getByText('手动框选').click();
-  const art = await crop.locator('[data-comic-translation]').boundingBox();
+  await button(ref, '放大镜').click();
+  const lens = ref.locator('[data-comic-lens]');
+  await lens.waitFor();
+  assert.equal(await main.locator('[data-comic-lens]').count(), 0);
+  assert.match(await lens.locator('img').getAttribute('src'), /ridge.*variant=original.*v=ridge-v1/);
+  const art = await ref.getByTestId('comic-viewport').boundingBox();
   await page.mouse.move(art.x + art.width*.2, art.y + art.height*.2);
   await page.mouse.down();
   await page.mouse.move(art.x + art.width*.6, art.y + art.height*.6);
   await page.mouse.up();
-  assert(await crop.getByText('清除选区').isEnabled());
-  await shot('comic-crop');
-  await crop.getByLabel('关闭漫画翻译').click();
+  await shot('comic-lens');
+  await ref.getByText('查看整张原图').click();
+  await ref.locator('[data-comic-original]').waitFor();
+  await ref.getByText('返回放大镜').click();
+  await button(ref, '关闭放大镜').click();
+  await checkPage(main, 6);
   await delay(900);
   assert(!opened.includes('ridge') && writes.every(w => w.book !== 'ridge'));
   const fresh = await makeFreshPage();
@@ -165,7 +167,7 @@ export async function check({ page, ready, click, shot, writes, opened, books, o
   await shot('comic-epub');
   await revealReaderToolbar(page, 1);
   await close();
-  console.log(width, 'PASS two CBZs, strip restore in fresh browser, crop, edition re-check and CBZ/EPUB');
+  console.log(width, 'PASS two CBZs, strip restore in fresh browser, lens, edition re-check and CBZ/EPUB');
 
   await compare();
   await ready(0);

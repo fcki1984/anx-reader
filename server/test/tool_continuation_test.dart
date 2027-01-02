@@ -158,7 +158,7 @@ class _Turn {
       onDelta: answer.write,
       onToolSteps: receipts.add,
       onQueryFailure: onFailure,
-      onToolFinished: (name, code, ms) {
+      onToolFinished: (name, code, ms, status) {
         expect(ms, greaterThanOrEqualTo(0));
         completed.add((name, code));
       },

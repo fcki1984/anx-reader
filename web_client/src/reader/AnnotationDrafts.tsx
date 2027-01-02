@@ -11,7 +11,10 @@ export type ThoughtAnchor = {
   cfi: string;
   chapter: string;
   quote: string;
-  replyTo?: string;
+  focusNoteKey?: string;
+  // Old drafts were keyed by a parent ID. Recover their text without
+  // creating a new parent link or overwriting another unfinished draft.
+  legacyDraftId?: string;
 };
 type Fields = { text: string; chapter: string; quote: string; color?: string; referenceJson?: string };
 type Kind = 'thought' | 'pdf-region';
@@ -74,7 +77,7 @@ function readDrafts(bookKey: string, version: string) {
       const data = parseFields(cloudState.getItem(key) ?? '');
       if (!data) continue;
       const { chapter, quote, text } = data;
-      rows.push({ key, text, kind, anchor: { cfi, chapter, quote, replyTo } });
+      rows.push({ key, text, kind, anchor: { cfi, chapter, quote, legacyDraftId: replyTo } });
     } catch {
       // A malformed key or a chat draft with a suffix is not an annotation.
     }
@@ -128,7 +131,7 @@ export function AnnotationDrafts({
             className="max-w-full shrink-0 truncate py-2 text-left"
             onClick={() => (kind === 'pdf-region' ? onRegion?.(anchor.cfi) : onThought(anchor))}
           >
-            继续{kind === 'pdf-region' ? '框选' : anchor.replyTo ? '回复' : '想法'}草稿 · {anchor.chapter}{' '}
+            继续{kind === 'pdf-region' ? '框选' : '想法'}草稿 · {anchor.chapter}{' '}
             {text || anchor.quote}
           </button>
         ))}

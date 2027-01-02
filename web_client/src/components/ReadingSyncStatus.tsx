@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { CircleAlert, Wifi } from 'lucide-react';
 import { ReferenceDialog } from '../reader/ReferenceDialog';
 import { notify } from './Notifications';
@@ -16,6 +17,11 @@ import { outbox, readingCache } from '../api/client';
 import { readingUpdateEvent, type ReadingUpdate } from '../api/readingState';
 import type { CloudNote } from '../api/types';
 import { inspectProgressEvent, noteReceiptEvent, outboxEvent, type Pending } from '../api/readingOutbox';
+
+// A native reference dialog makes controls outside the dialog inert.
+// Keep the undo controls in the open discussion, falling back to the page
+// when the reader dismisses the discussion during the grace period.
+export const ThoughtUndoHost = createContext<((host: HTMLDivElement | null) => void) | undefined>(undefined);
 
 const SyncInfo = createContext({ problem: '', offline: false, open: false, show: () => {} });
 
@@ -75,6 +81,7 @@ export function ReadingSyncStatus({
     };
   }, [connected]);
   const qc = useQueryClient();
+  const [undoHost, setUndoHost] = useState<HTMLDivElement | null>(null);
   const [rows, setRows] = useState<Pending[]>([]);
   const [open, setOpen] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -103,7 +110,6 @@ export function ReadingSyncStatus({
         event as CustomEvent<{ item: Pending; note: CloudNote & { seq?: number; preserved?: CloudNote } }>
       ).detail;
       const deleted = item.kind === 'delete' || item.kind === 'remove-mark' || note.isDeleted;
-      const branch = item.body?.branch as Record<string, number> | undefined;
       const book = note.bookKey ?? item.original?.bookKey;
       for (const queryKey of [['notes', 'all'], book ? ['bookNotes', book] : ['bookNotes']]) {
         qc.setQueriesData<{ latestSeq?: number; notes: CloudNote[] }>(
@@ -112,9 +118,7 @@ export function ReadingSyncStatus({
             if (!data || (data.latestSeq ?? 0) > (note.seq ?? note.serverSeq)) return data;
             const previous = data.notes.find((n) => n.noteKey === note.noteKey);
             if (previous && previous.serverSeq > (deleted ? (item.base ?? 0) : note.serverSeq)) return data;
-            const notes = data.notes.filter(
-              (n) => n.noteKey !== note.noteKey && branch?.[n.noteKey] !== n.serverSeq,
-            );
+            const notes = data.notes.filter((n) => n.noteKey !== note.noteKey);
             if (!deleted) notes.unshift(note);
             if (note.preserved && !notes.some((n) => n.noteKey === note.preserved!.noteKey))
               notes.unshift(note.preserved);
@@ -218,31 +222,36 @@ export function ReadingSyncStatus({
     return () => clearTimeout(timer);
   }, [reading, show]);
 
+  const undoBar = (
+    <div className={undoHost
+      ? 'flex max-h-[20dvh] flex-col items-center gap-1 overflow-y-auto text-sm'
+      : "pointer-events-none fixed inset-x-0 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-[105] flex flex-col items-center gap-1 text-sm"}>
+      {rows
+        .filter((row) => row.notBefore && row.notBefore > now)
+        .map((row) => (
+          <div
+            key={row.id}
+            className="anx-panel pointer-events-auto flex items-center justify-center gap-3 px-4 py-1 shadow-lg"
+            role="status"
+          >
+            {row.kind === 'delete' ? '即将删除想法' : '即将修改想法'}
+            <button
+              type="button"
+              className="rounded-lg px-3 py-1 font-bold underline"
+              onClick={() => {
+                if (Date.now() < row.notBefore!) outbox.discard(row.id);
+              }}
+            >
+              撤销 ({Math.ceil((row.notBefore! - now) / 1000)} 秒)
+            </button>
+          </div>
+        ))}
+    </div>
+  );
   return (
     <SyncInfo.Provider value={info}>
-      {children}
-      <div className="pointer-events-none fixed inset-x-0 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-[105] flex flex-col items-center gap-1 text-sm">
-        {rows
-          .filter((row) => row.notBefore && row.notBefore > now)
-          .map((row) => (
-            <div
-              key={row.id}
-              className="anx-panel pointer-events-auto flex items-center justify-center gap-3 px-4 py-1 shadow-lg"
-              role="status"
-            >
-              {row.kind === 'delete' ? '即将删除想法' : '即将修改想法'}
-              <button
-                type="button"
-                className="rounded-lg px-3 py-1 font-bold underline"
-                onClick={() => {
-                  if (Date.now() < row.notBefore!) outbox.discard(row.id);
-                }}
-              >
-                撤销 ({Math.ceil((row.notBefore! - now) / 1000)} 秒)
-              </button>
-            </div>
-          ))}
-      </div>
+      <ThoughtUndoHost.Provider value={setUndoHost}>{children}</ThoughtUndoHost.Provider>
+      {undoHost ? createPortal(undoBar, undoHost) : undoBar}
       {open && (
         <ReferenceDialog title="同步详情" onClose={() => setOpen(false)}>
           <div className="space-y-3 overflow-y-auto p-1">
@@ -260,7 +269,7 @@ export function ReadingSyncStatus({
               </div>
             )}
             {!rows.length && !failed && !offline && <p>云端已连接。</p>}
-            {rows.some((r) => r.notBefore) && <p>撤销期结束后才会提交修改。断开连接会取消尚未提交的修改。</p>}
+            {rows.some((r) => r.notBefore) && <p>撤销期结束或在这段邀请 AI 时提交修改。断开连接会取消尚未提交的修改。</p>}
             {rows
               .filter((r) => r.conflict)
               .map((r) => (

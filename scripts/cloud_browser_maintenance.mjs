@@ -114,7 +114,7 @@ try {
   assert.equal(await names.count(), 2);
   await daily.check();
   const max = page.getByLabel('最大定时备份数量');
-  await max.fill('366');
+  await max.fill('0');
   assert(await button('保存定时设置').isDisabled());
   await max.fill('3');
   const time = page.getByLabel('每日备份时间');
@@ -148,36 +148,70 @@ try {
   );
   await button('高级').click();
   await button('日志').click();
-  const logging = check('记录运行日志');
+  const logging = page.getByLabel('记录级别');
+  const capacity = page.getByLabel('总容量（MB）');
   const entries = page.getByRole('region', { name: '云库运行日志' }).getByRole('listitem');
+  const events = page.locator('.log-event');
+  const selectLevel = async (label) => {
+    await logging.selectOption(label);
+    await page.waitForFunction(
+      (value) =>
+        document.querySelector('[aria-label="记录级别"]')?.value === value &&
+        !document.querySelector('[aria-label="记录级别"]').disabled,
+      label,
+    );
+  };
   await entries.first().waitFor();
-  assert(await logging.isChecked());
+  assert.equal(await logging.inputValue(), 'INFO');
+  assert.equal(await capacity.inputValue(), '10');
   assert(!(await entries.allInnerTexts()).join('').includes('云库维护样书'));
   await button('刷新日志').click();
-  await logging.click();
-  await text('已关闭日志。').waitFor();
+  await events.filter({ hasText: '联网搜索' }).click();
+  await page.getByText(/暂时限流/).waitFor();
+  await text('643 ms').waitFor();
+  await shot('logs-desktop');
+  await button('同一轮会话记录').click();
+  await events.nth(1).waitFor();
+  assert.match(await events.first().innerText(), /联网搜索/);
+  assert.match(await events.last().innerText(), /AI 会话/);
+  assert.equal(await events.count(), 2);
+  await button('返回日志').click();
+  await selectLevel('WARNING');
+  await events.filter({ hasText: 'WARNING' }).first().waitFor();
+  assert(!(await events.allInnerTexts()).some((row) => /INFO|DEBUG/.test(row)));
+  await selectLevel('ERROR');
+  assert((await events.allInnerTexts()).every((row) => row.includes('ERROR')));
+  await selectLevel('DEBUG');
+  await events.filter({ hasText: 'DEBUG' }).first().waitFor();
+  await selectLevel('OFF');
+  await text('已停止写入，仍可查看全部历史日志').waitFor();
+  await capacity.fill('3');
+  await capacity.press('Enter');
+  await page.getByText(/\/ 3 MB/).waitFor();
   const before = await entries.count();
   assert(before > 0);
   await page.reload();
   await logging.waitFor();
-  assert(!(await logging.isChecked()));
+  assert.equal(await logging.inputValue(), 'OFF');
+  assert.equal(await capacity.inputValue(), '3');
   assert.equal(await entries.count(), before);
-  await shot('logs-desktop');
   await page.setViewportSize({ width: 320, height: 760 });
+  await events.filter({ hasText: '联网搜索' }).click();
+  await page.getByText(/暂时限流/).waitFor();
   await shot('logs-320');
-  assert.match(await dialog(button('清空日志'), false), /清空.*日志/);
+  await button('清空日志').click();
+  await button('取消').click();
   assert.equal(deletes.length, 1);
-  await dialog(button('清空日志'), true);
-  await text('暂无运行日志。').waitFor();
+  await button('清空日志').click();
+  await button('确认清空').click();
+  await text('已清空运行日志。').waitFor();
   assert.deepEqual(deletes.slice(1), ['/api/admin/logs']);
-  assert(!(await logging.isChecked()));
+  assert.equal(await logging.inputValue(), 'OFF');
   await button('刷新日志').click();
-  await logging.click();
-  await text('已开启日志。').waitFor();
+  await selectLevel('INFO');
+  await text('记录和显示 INFO、WARNING、ERROR').waitFor();
   assert.deepEqual(errors, []);
-  console.log(
-    'PASS logs privacy, refresh, persisted stop, clear after confirmation while disabled and resume',
-  );
+  console.log('PASS logs privacy, trace, levels, capacity, persisted OFF, clear confirmation and resume');
 } catch (error) {
   console.error(
     (

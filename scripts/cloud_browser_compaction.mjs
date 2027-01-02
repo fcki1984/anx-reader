@@ -165,7 +165,8 @@ try {
     assert.equal(await draft.inputValue(), '');
     await draft.fill('second followup');
     const failedPanel = await open(page);
-    await failedPanel.getByText('回答结束后 · 压缩未完成', { exact: true }).waitFor();
+    await failedPanel.getByText('已启用自动压缩', { exact: true }).waitFor();
+    assert.doesNotMatch(await failedPanel.textContent(), /本轮上下文|回答结束后 · 压缩未完成/);
     await action(failedPanel, '关闭');
     assert.equal(await draft.inputValue(), 'second followup');
     await submit('second followup');
@@ -173,9 +174,7 @@ try {
     const panel = await open(page);
     // The failed background run was retried before this question. Only
     // the short protected reply remains, so no second preview is needed.
-    await panel.getByText(/提问前 · 已采用摘要/).waitFor();
-    await panel.getByText(/整窗估算.*压缩前.*压缩后/).waitFor();
-    await panel.getByText(/摘要用量.*输入 3530.*输出 2.*缓存命中 未提供/).waitFor();
+    assert.doesNotMatch(await panel.textContent(), /提问前 · 已采用摘要|整窗估算|摘要用量|缓存命中 (?:未提供|[0-9])/);
     await panel.getByText(/已保存的摘要 · 覆盖前/).waitFor();
     assert.equal(await preview(page).count(), 0);
     assert.equal(await pauseBox(page).isChecked(), false);

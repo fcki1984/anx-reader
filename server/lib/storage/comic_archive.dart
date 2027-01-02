@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
 import 'dart:isolate';
@@ -9,14 +8,6 @@ import 'package:archive/archive.dart';
 import 'package:collection/collection.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
-
-({int width, int height}) comicDisplaySize(int width, int height) {
-  final scale = min(1.0, _displayScale(width, height));
-  return (
-    width: max(1, (width * scale).floor()),
-    height: max(1, (height * scale).floor())
-  );
-}
 
 double _displayScale(int width, int height) =>
     min(8192 / max(width, height), sqrt(4000000 / (width * height)));
@@ -109,23 +100,6 @@ class ComicArchiveService {
     required String cacheKey,
     required int index,
     String variant = 'original',
-  }) =>
-      withPage(
-        filePath: filePath,
-        cacheKey: cacheKey,
-        index: index,
-        variant: variant,
-        use: (page) => page,
-      );
-
-  /// Keep decoding and cropping in the same serial queue. Only the original
-  /// scan or display variant is cached, never a user's selection.
-  Future<T> withPage<T>({
-    required String filePath,
-    required String cacheKey,
-    required int index,
-    required String variant,
-    required FutureOr<T> Function(ComicPage) use,
   }) async {
     final indexed = _getIndexed(filePath: filePath, cacheKey: cacheKey);
     RangeError.checkValidIndex(index, indexed.headers);
@@ -141,7 +115,7 @@ class ComicArchiveService {
         _bytes -= _pages.remove(_pages.keys.first)!.bytes.length;
       }
       return page;
-    }).then<T>(use);
+    });
     _pending = job.then<void>((_) {}, onError: (Object _) {});
     return job;
   }

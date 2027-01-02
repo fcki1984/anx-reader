@@ -51,7 +51,7 @@ it('keeps auto width across font changes and temporary reference or narrow layou
   expect(automaticChatWidth(3840)).toBe(800);
   act(() => el.querySelector<HTMLButtonElement>('[aria-label="增大会话字号"]')!.click());
   const saved = JSON.parse(cloudState.getItem(key())!);
-  expect(saved).toEqual({ font: 18 });
+  expect(saved).toEqual({ font: 17 });
   act(() => root.render(<Layout reference />));
   expect(panel.dataset.chatLayout).toBe('popup');
   act(() => root.render(<Layout />));

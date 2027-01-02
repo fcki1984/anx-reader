@@ -1,0 +1,161 @@
+.cloud-logs {
+  container-type: inline-size;
+  min-width: 0;
+  display: grid;
+  gap: 14px;
+  padding: 18px 22px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.cloud-logs .log-row,
+.cloud-logs .log-controls,
+.cloud-logs label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.cloud-logs .log-row {
+  justify-content: space-between;
+}
+.cloud-logs .log-controls {
+  gap: 10px 24px;
+}
+.cloud-logs :is(select, input) {
+  padding: 7px 10px;
+  border: 1px solid var(--anx-outline-variant);
+  background: var(--anx-surface-container);
+  color: inherit;
+  border-radius: 10px;
+  min-width: 0;
+}
+.cloud-logs select {
+  min-width: 116px;
+}
+.cloud-logs input {
+  width: 84px;
+  text-align: right;
+}
+.cloud-logs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 10px;
+}
+.cloud-logs button:enabled:hover {
+  background: var(--anx-surface-container-high);
+}
+.cloud-logs :disabled {
+  opacity: 0.5;
+}
+.cloud-logs .log-stats,
+.cloud-logs .log-detail {
+  display: grid;
+  gap: 6px;
+}
+.cloud-logs .log-stats,
+.cloud-logs .log-empty,
+.cloud-logs time {
+  color: var(--anx-on-surface-variant);
+  font-size: 13px;
+}
+.cloud-logs .log-empty {
+  text-align: center;
+  padding: 24px 0;
+}
+.cloud-logs .log-bar {
+  display: flex;
+  height: 6px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--anx-surface-container-high);
+}
+.cloud-logs .log-bar span:first-child {
+  background-image: linear-gradient(to right, var(--anx-primary) calc(100% - 3px), transparent 0);
+}
+.cloud-logs .log-bar span:last-child {
+  background: light-dark(#18855c, #90d3b3);
+}
+.cloud-logs li {
+  border-top: 1px solid var(--anx-outline-variant);
+}
+.cloud-logs .log-event {
+  display: grid;
+  grid-template-columns: 67px 67px minmax(0, 1fr) 17px;
+  gap: 10px;
+  width: 100%;
+  min-height: 45px;
+  padding: 8px 4px;
+  text-align: left;
+  justify-items: start;
+  font-variant-numeric: tabular-nums;
+}
+.cloud-logs .log-event b {
+  font: 600 11px/1.4 system-ui;
+  letter-spacing: 0.02em;
+}
+.cloud-logs .log-danger,
+.cloud-logs [data-level='ERROR'],
+.cloud-logs [role='alert'] {
+  color: var(--anx-error);
+}
+.cloud-logs [data-level='DEBUG'] {
+  color: light-dark(#1d648e, #8fc7f6);
+}
+.cloud-logs [data-level='WARNING'] {
+  color: light-dark(#845407, #f0c67a);
+}
+.cloud-logs [data-level='INFO'] {
+  color: light-dark(#186349, #90d3b3);
+}
+.cloud-logs .log-detail {
+  padding: 12px 14px;
+  background: var(--anx-surface-container-high);
+  border-radius: 12px;
+  margin-bottom: 9px;
+  font-size: 13px;
+}
+.cloud-logs .log-link {
+  color: var(--anx-primary);
+  padding-inline: 0;
+}
+.cloud-logs .log-confirm,
+.cloud-logs .log-confirm:enabled:hover {
+  background: var(--anx-primary);
+  color: var(--anx-on-primary);
+}
+@container (max-width: 510px) {
+  .cloud-logs .log-event {
+    grid-template-columns: 65px minmax(0, 1fr) 18px;
+    gap: 4px 8px;
+  }
+  .cloud-logs .log-event span {
+    grid-area: 2 / 1 / 3 / 4;
+  }
+  .cloud-logs .log-controls {
+    display: grid;
+  }
+  .cloud-logs label {
+    display: grid;
+    grid-template-columns: 68px minmax(0, 1fr);
+    gap: 6px;
+  }
+  .cloud-logs select {
+    min-width: 0;
+    width: 100%;
+  }
+  .cloud-logs .log-detail {
+    padding: 10px;
+  }
+}
+@media (pointer: coarse) {
+  .cloud-logs :is(button, input, select) {
+    min-height: 44px;
+  }
+  .cloud-logs :is(input, select) {
+    font-size: 16px;
+  }
+}

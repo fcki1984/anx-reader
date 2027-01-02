@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronLeft, ChevronRight, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { PasswordResponses, PermissionFlag, type PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { api } from '../api/client';
 import { useAnxTheme } from '../theme/ThemeContext';
@@ -9,6 +9,7 @@ import { draftVersion } from './AnnotationDrafts';
 import { decodePdfRegionAnchor, decodePdfSelectionAnchor, encodePdfPageCfi, pdfSourcePage } from './locators';
 import { notePassage, stagePassage } from './noteReference';
 import { openPdfFile, PdfPageCanvas } from './PdfReaderView';
+import { PdfZoomControls, type PdfScale } from './PdfToolbar';
 import { PdfSelectionMenu, type PdfTextSelectionPopup } from './PdfSelectionMenu';
 import { usePdfCorrections } from './PdfOcr';
 import { cacheScope, readCache } from './pdfOcrCache';
@@ -45,8 +46,8 @@ export function PdfParallelPane({
   const [input, setInput] = useState('1');
   const [painted, setPainted] = useState(0);
   const [checking, setChecking] = useState(false);
-  const [zoom, setZoom] = useState(1);
-  const [wide, setWide] = useState(false);
+  const [scale, setScale] = useState<PdfScale>({ fit: 'fit-page', zoom: 1 });
+  const [renderedZoom, setRenderedZoom] = useState(1);
   const viewport = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const margins = useRef(new Map<string, number[]>());
@@ -180,15 +181,6 @@ export function PdfParallelPane({
           <span className="shrink-0 text-[var(--anx-primary)]">参考</span>
           <span className="ml-1 truncate">{book.title}</span><ChevronDown size={16} className="shrink-0" />
         </button>
-        <button type="button" className={button} title="缩小参考页" disabled={zoom <= 1} onClick={() => setZoom(zoom - .25)}>
-          <ZoomOut size={18} />
-        </button>
-        <button type="button" className={button} title="参考适宽/适页" onClick={() => { setWide(!wide); setZoom(1); }}>
-          {zoom !== 1 ? Math.round(zoom * 100) + '%' : wide ? '适宽' : '适页'}
-        </button>
-        <button type="button" className={button} title="放大参考页" disabled={zoom >= 3} onClick={() => setZoom(zoom + .25)}>
-          <ZoomIn size={18} />
-        </button>
         <button type="button" className={button} title="结束并排阅读" onClick={onClose}><X size={19} /></button>
       </div>
       {error && <div role="alert" className="p-2 text-sm">{error}
@@ -227,14 +219,15 @@ export function PdfParallelPane({
           ) : !doc ? !error && '正在读取参考 PDF…' : size.width > 0 && (
             <div className="mx-auto w-max" data-pdf-slot={page}>
               <PdfPageCanvas key={page} doc={doc} pageNumber={page}
-                containerWidth={(size.width - 32) * zoom + 32} containerHeight={size.height * zoom}
-                fit={wide ? 'fit-width' : 'fit-page'} zoom={1} rotation={0} tone="normal"
+                containerWidth={size.width} containerHeight={size.height}
+                fit={scale.fit} zoom={scale.zoom} rotation={0} tone="normal"
                 crop={{ crop: 'off', oddEven: false, left: 0, right: 0 }} parityMargins={margins.current}
                 regionMode={false} pageRegionNotes={regions} pageTextNotes={textNotes}
                 speech={null} highlightedCfi={null} searchHighlightQuery=""
                 edit={edit?.data} machine={machine.data} sourceRevision={source}
                 pendingOcr={corrections.isPending || !!(revision && !machine.data)} ocrSelection={selection?.cfi}
-                onPaint={(number, visible) => {
+                onPaint={(number, visible, zoom) => {
+                  if (visible && zoom) setRenderedZoom(zoom);
                   setPainted(visible ? number : 0);
                   if (visible) cursor.save(encodePdfPageCfi(number));
                 }}
@@ -243,10 +236,10 @@ export function PdfParallelPane({
             </div>
           )}
           {selection && (
-            <PdfSelectionMenu key={JSON.stringify([selection.cfi, selection.text])} pane={viewport}
+            <PdfSelectionMenu key={JSON.stringify([selection.cfi, selection.text, selection.gesture])} pane={viewport}
               bookKey={bookKey} fileSha256={fileSha256} selection={selection} marks={marks}
               allowCopy={allowCopy} labels={prefs.showActionLabels} backRef={selectionBack} close={closeSelection}
-              mark={async (color, automatic) => {
+              mark={async (selection, color, automatic) => {
                 if (automatic && !notesQuery.isSuccess) throw Error('尚未核对已有笔记');
                 if (automatic && notes.some(n => !n.isDeleted && n.cfi === selection.cfi)) return;
                 await api.createNote(bookKey, {
@@ -256,9 +249,9 @@ export function PdfParallelPane({
                 if (!automatic) closeSelection();
                 void client.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
               }}
-              thought={() => { setThought(selection); closeSelection(); }}
-              share={() => { setShare(selection.text); closeSelection(); }}
-              stage={() => {
+              thought={(selection) => { setThought(selection); closeSelection(); }}
+              share={(selection) => { setShare(selection.text); closeSelection(); }}
+              stage={(selection) => {
                 stagePassage(notePassage(book, { cfi: selection.cfi, content: selection.text, chapter }));
                 setStaged(true);
                 closeSelection();
@@ -269,7 +262,7 @@ export function PdfParallelPane({
           onPrevious={() => turn(-1)} onNext={() => turn(1)} />}
       </div>
       {staged && <button type="button" className="p-1 text-sm" onClick={() => setStaged(false)}>选文已暂存，可在想法中添加出处 ×</button>}
-      <form className={bar} data-reader-toolbar="" onSubmit={e => { e.preventDefault(); go(Number(input)); }}>
+      <form className={bar + ' anx-pdf-reference-footer'} data-reader-toolbar="" onSubmit={e => { e.preventDefault(); go(Number(input)); }}>
         <button type="button" className={button} title="参考上一页" disabled={page <= 1} onClick={() => turn(-1)}><ChevronLeft size={20} /></button>
         <input aria-label="参考页码" disabled={!doc || checking} type="number" min={1} max={total} value={input} inputMode="numeric"
           className="min-w-0 max-w-20 flex-1 border-b p-1 text-center" onChange={e => setInput(e.target.value)}
@@ -278,12 +271,14 @@ export function PdfParallelPane({
         <button type="button" className={button} title="参考下一页" disabled={page >= total} onClick={() => turn(1)}><ChevronRight size={20} /></button>
         <button type="button" className="ml-auto shrink-0 p-2 text-[var(--anx-primary)] disabled:opacity-50"
           disabled={!ready || checking} onClick={promote}>从这里继续读</button>
+        {doc && <PdfZoomControls reference fit={scale.fit} zoom={scale.fit === 'manual' ? scale.zoom : renderedZoom}
+          change={(next) => { closeSelection(); setScale(next); }} />}
       </form>
       {share && <ExcerptShareModal bookTitle={book.title} author={book.author} chapter={chapter}
         allowCopy={allowCopy} quote={share} onClose={() => setShare(undefined)} />}
-      {thought && <ReferenceDialog title="参考书想法" onClose={() => setThought(undefined)}>
+      {thought && <ReferenceDialog title="参考书想法" ownHeading onClose={() => setThought(undefined)}>
         <div className="h-[68dvh] min-h-0">
-          <ThoughtThreadPanel bookKey={bookKey} version={draftVersion(book)} fileSha256={fileSha256}
+          <ThoughtThreadPanel bookTitle={book.title} bookKey={bookKey} version={draftVersion(book)} fileSha256={fileSha256}
             anchorCfi={thought.cfi} anchorQuote={thought.text} chapterTitle={chapter} notes={notes}
             onClose={() => setThought(undefined)} onOpenReference={onOpenReference}
             onJumpToCfi={cfi => {

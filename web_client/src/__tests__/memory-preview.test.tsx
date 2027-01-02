@@ -208,11 +208,12 @@ it('links the last attempted question without exposing its contents and keeps on
   cloudState.setItem(key, JSON.stringify({
     time: Date.now(), calls: 2, status: '已停止', sessionId: '一 /a', messageId: '问&b?',
   }));
-  await render(<AutomaticMemory expanded modelLink={<button>按场景指定模型</button>} />);
+  await render(<AutomaticMemory expanded />);
   expect(el.querySelector('a')?.getAttribute('href')).toBe(
     '/ai?session=' + encodeURIComponent('一 /a') + '&message=' + encodeURIComponent('问&b?'),
   );
-  expect(el.textContent).toContain('按场景指定模型');
+  expect(el.textContent).not.toContain('按场景指定模型');
+  expect(el.textContent).not.toContain('提取模型 ·');
   expect(el.querySelectorAll('select')).toHaveLength(0);
   expect(el.textContent).toContain('已停止');
 });

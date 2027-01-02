@@ -112,8 +112,24 @@ void main() {
     expect((await ordinary.lookup({'kind': 'bookmarks'}))['total'], 1);
   });
 
+  test('tied legacy links are resolved before paginating a passage', () async {
+    await app.db.writeTxn(() {
+      add('z-post', type: 'thought:v1:user:post', when: '2021-01-01');
+      add('y-answer', type: 'thought:v1:ai:answer2:post', when: '2021-01-01T00:00:00Z');
+      add('x-followup', type: 'thought:v1:me:followup:answer2', when: '2021-01-01');
+    });
+    final tool = discussion.tool;
+    await tool.invoke({'query': '摘录 x-followup'});
+    for (final (offset, key) in ['z-post', 'y-answer', 'x-followup'].indexed) {
+      final result = await tool.invoke(
+          {'thread': 'x-followup', 'offset': offset, 'limit': 1});
+      expect(result['notes'].single['noteKey'], key);
+      expect(result['resumeOffset'], offset + 1);
+    }
+  });
+
   test(
-      'only an actual key from this turn opens one root and its replies; conflicts are skipped',
+      'only an actual key from this turn opens every message at one passage; conflicts are skipped',
       () async {
     final tool = discussion.tool;
     await expectLater(tool.invoke({'thread': 'a'}), throwsFormatException);
@@ -122,9 +138,10 @@ void main() {
     expect(first['notes'].single['author'], 'AI 回复');
     expect(first['notes'].single['noteKey'], 'reply');
     final opened = await tool.invoke({'thread': 'reply'});
-    expect(opened['notes'].map((m) => m['noteKey']), ['a', 'reply']);
-    expect(opened['complete'], true);
-    expect(discussion.citations.length, 2);
+    expect(opened['notes'].map((m) => m['noteKey']), ['root', 'child', 'a', 'other', 'reply']);
+    expect(opened['complete'], false);
+    expect(opened['unavailable'], 1);
+    expect(discussion.citations.length, 5);
     final conflict =
         await tool.invoke({'kind': 'discussion', 'chapter': '山中来信'});
     expect(conflict['total'], 3);

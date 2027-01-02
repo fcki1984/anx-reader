@@ -3,7 +3,6 @@ import { enabledSkills } from './skillSelection';
 import { requireScene, stopOnSceneDisabled } from './scenePermissions';
 import { memoryRequest, recordLastUse, reportMemory, settingsKey } from './personalMemory';
 import { cancelCompression, cancelSessionCompression, compressionTurn, requestCompression } from './compaction';
-import { branchOf } from './threads';
 import { operationId, readingOutbox, readingTab } from './readingOutbox';
 import { readingState } from './readingState';
 import { cloudAvailable, connectionEpoch, reportConnectionLoss, visitSignal } from './cloudConnection';
@@ -395,6 +394,7 @@ export const api = {
     signal?: AbortSignal,
     uploadId?: string,
     groupCreatedAt?: string,
+    cabinetPath?: string,
   ): Promise<CloudBook & { alreadyExists?: boolean; repaired?: boolean }> => {
     checkUploadSize(file);
     const sp = repairKey
@@ -405,7 +405,9 @@ export const api = {
     const created = !repairKey && groupKey && groupCreatedAt !== undefined
       ? '&groupCreatedAt=' + encodeURIComponent(groupCreatedAt)
       : '';
-    const url = `/api/books/import${sp}${created}`;
+    const cabinet = cabinetPath && !repairKey && groupKey
+      ? '&cabinetPath=' + encodeURIComponent(cabinetPath) : '';
+    const url = `/api/books/import${sp}${created}${cabinet}`;
     const headers: Record<string, string> = {
       'X-Filename': encodeURIComponent(file.name),
       'X-Anx-File-Size': String(file.size),
@@ -529,12 +531,11 @@ export const api = {
     serverSeq: number,
     notes: CloudNote[] = [],
   ) => {
-    const branch = payload.readerNote != null ? branchOf(noteKey, notes) : undefined;
     return outbox.save({
       kind: 'edit',
       original: notes.find((n) => n.noteKey === noteKey),
       key: noteKey,
-      body: branch ? { ...payload, branch } : payload,
+      body: payload,
       base: serverSeq,
     });
   },
@@ -552,13 +553,12 @@ export const api = {
     const original = notes.find((n) => n.noteKey === noteKey);
     if (original?.pendingId || original?.hasConflict) throw Error('请先核对正在修改的笔记。');
     const mark = original?.type === 'highlight' || original?.type === 'underline';
-    const branch = branchOf(noteKey, notes);
     await outbox.save({
       kind: mark && !entireNote ? 'remove-mark' : 'delete',
       original,
       key: noteKey,
       base: serverSeq,
-      body: branch ? { branch } : mark && entireNote ? { deleteHandwriting: true } : undefined,
+      body: mark && entireNote ? { deleteHandwriting: true } : undefined,
     });
   },
 
@@ -805,11 +805,17 @@ export const api = {
 
   deleteAiSession: (sessionId: string, revision: number) => {
     cancelSessionCompression(sessionId);
-    return requestJson<{ ok: boolean; seq: number; sessionId: string }>(
+    return requestJson<{ ok: boolean; seq: number; sessionId: string; undo?: string }>(
       `/api/ai/sessions/${encodeURIComponent(sessionId)}?revision=${revision}`,
       { method: 'DELETE' },
     );
   },
+
+  undoSessionDeletion: (id: string, seq: number, undo: string) =>
+    requestJson<{ ok: boolean; seq: number; sessionId: string }>(
+      '/api/ai/sessions/' + encodeURIComponent(id) + '/undo-delete',
+      { method: 'POST', body: JSON.stringify({ seq, undo }) },
+    ),
 
   compressAiContext: requestCompression,
 

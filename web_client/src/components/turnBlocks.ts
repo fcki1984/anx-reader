@@ -55,3 +55,33 @@ export function showTurnPart({ section, part, index }: TurnPart) {
     reset,
   };
 }
+
+// A turn search also covers folded code and files. Keep their text nodes
+// stable for the highlight, and restore the reader's fold choices on Back.
+const disclosures = new WeakMap<Element, (show: boolean) => void>();
+
+export function useTurnDisclosure(initial: boolean) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [chosen, choose] = useState(initial);
+  const [preview, peek] = useState(false);
+  useLayoutEffect(() => {
+    const section = ref.current!;
+    disclosures.set(section, peek);
+    return () => { disclosures.delete(section); };
+  }, []);
+  return {
+    ref, preview, open: chosen || preview,
+    show: (open: boolean) => { peek(false); choose(open); },
+  };
+}
+
+export function previewTurnDisclosures(node: Node) {
+  const reveal: ((show: boolean) => void)[] = [];
+  for (let el = node.parentElement; el && !el.hasAttribute('data-chat-content'); el = el.parentElement) {
+    const change = el.hasAttribute('data-turn-folded') && disclosures.get(el);
+    if (change) reveal.push(change);
+  }
+  if (!reveal.length) return;
+  flushSync(() => reveal.forEach(change => change(true)));
+  return () => reveal.forEach(change => change(false));
+}

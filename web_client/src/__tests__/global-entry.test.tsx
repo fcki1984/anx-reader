@@ -6,7 +6,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api, libraryStorageKey } from '../api/client';
 import { cloudState, resetCloudState } from '../api/cloudState';
 import { forgetChatParts, useChatParts } from '../api/chatDraftParts';
-import { aiTabChoice, rememberAiTab } from '../api/sessionChoice';
 import type { AiSession, CloudBook, CloudServicesConfig } from '../api/types';
 import { AiPage } from '../pages/AiPage';
 import { GlobalSearchModal } from '../components/GlobalSearchModal';
@@ -35,6 +34,11 @@ function session(id: string, scope: string, bookKey?: string): AiSession {
 const free = session('free', 'general');
 const library = session('library', 'library');
 const linked = session('linked', 'whole_book', book.bookKey);
+const legacyTabId = () => cloudState.getItem(libraryStorageKey('chat.last.""'));
+function seedLegacyTab(id: string) {
+  cloudState.setItem(libraryStorageKey('chat.active-tab'), JSON.stringify({ id, bookKey: '' }));
+  cloudState.setItem(libraryStorageKey('chat.last.""'), id);
+}
 function legacyBookTab() {
   cloudState.setItem(libraryStorageKey('chat.active-tab'), JSON.stringify({ id: linked.id, bookKey: book.bookKey }));
 }
@@ -156,23 +160,25 @@ afterEach(async () => {
   Object.assign(HTMLDialogElement.prototype, { showModal, close });
 });
 
-it.each(['free', 'library'])('restores a deliberate unlinked %s choice without reading the most recent book chat', async id => {
-  rememberAiTab(id);
+it.each(['free', 'library'])('starts fresh on each visit despite legacy %s history, preserving independent drafts', async id => {
+  seedLegacyTab(id);
   cloudState.setItem(libraryStorageKey('chat.last.' + JSON.stringify(book.bookKey)), linked.id);
   cloudState.setItem(draftKey(id), '这条对话的下一问');
   cloudState.setItem(draftKey(''), '新对话另有一稿');
   await open();
-  expect(row(id + '-a')).toBeTruthy();
-  expect(row('linked-a')).toBeNull();
-  expect(input().value).toBe('这条对话的下一问');
-  expect(association().value).toBe('');
-  expect(scope().value).toBe(id === 'free' ? 'general' : 'library');
-  await choose('linked');
-  expect(row('linked-a')).toBeTruthy();
-  expect(aiTabChoice().id).toBe(id);
-  await go('/ai');
-  await until(() => !!row(id + '-a') && !input().disabled);
-  expect(input().value).toBe('这条对话的下一问');
+  for (const next of [id, 'linked']) {
+    expect(get('[data-chat-row]')).toBeNull();
+    expect(input().value).toBe('新对话另有一稿');
+    expect(association().value).toBe('');
+    expect(scope().value).toBe('general');
+    expect(current.search).toBe('');
+    await choose(next);
+    expect(row(next + '-a')).toBeTruthy();
+    if (next === id) expect(input().value).toBe('这条对话的下一问');
+    await go('/ai');
+    await until(() => !get('[data-chat-row]') && !input().disabled);
+  }
+  expect(legacyTabId()).toBe(id);
   expect(stream).not.toHaveBeenCalled();
   expect(api.upsertAiSession).not.toHaveBeenCalled();
 });
@@ -180,12 +186,12 @@ it.each(['free', 'library'])('restores a deliberate unlinked %s choice without r
 it.each(['legacy book', 'missing', 'archived', 'empty', 'wrong book key', 'none'])(
   'starts in an unlinked, general draft for %s instead of guessing a recent conversation', async why => {
     if (why === 'legacy book') legacyBookTab();
-    if (why === 'missing') rememberAiTab('deleted');
+    if (why === 'missing') seedLegacyTab('deleted');
     if (why === 'archived' || why === 'empty') {
-      rememberAiTab(free.id);
+      seedLegacyTab(free.id);
       history = [linked, library, { ...free, archived: why === 'archived', messages: why === 'empty' ? [] : free.messages }];
     }
-    if (why === 'wrong book key') rememberAiTab(linked.id);
+    if (why === 'wrong book key') seedLegacyTab(linked.id);
     await open();
     expect(association().value).toBe('');
     expect(scope().value).toBe('general');
@@ -196,31 +202,37 @@ it.each(['legacy book', 'missing', 'archived', 'empty', 'wrong book key', 'none'
   },
 );
 
-it('keeps an older explicit no-book choice when a legacy book selection overwrote the active tab', async () => {
+it('keeps a bare URL bare across a remount and allows explicit history links', async () => {
   cloudState.setItem(libraryStorageKey('chat.last.""'), library.id);
   legacyBookTab();
-  await open();
-  expect(row('library-a')).toBeTruthy();
-  expect(scope().value).toBe('library');
+  await open('/ai', true);
+  expect(window.location.search).toBe('');
+  expect(get('[data-chat-row]')).toBeNull();
+  expect(scope().value).toBe('general');
   await choose('free');
-  expect(aiTabChoice().id).toBe('free');
-  // Another still-open legacy tab can continue to report its book.
-  legacyBookTab();
-  expect(aiTabChoice().id).toBe('free');
+  expect(row('free-a')).toBeTruthy();
   await go('/ai?session=library');
   expect(row('library-a')).toBeTruthy();
   await go('/ai');
-  await until(() => !!row('free-a') && !input().disabled);
+  expect(get('[data-chat-row]')).toBeNull();
+  expect(scope().value).toBe('general');
+  expect(legacyTabId()).toBe(library.id);
+  await go('/');
+  await go('/ai');
+  await until(() => !!input() && !input().disabled);
+  expect(window.location.search).toBe('');
+  expect(get('[data-chat-row]')).toBeNull();
 });
 
-it('rechecks the main entry when another browser selected a free session missing from this page’s list', async () => {
+it('ignores a new selection saved by another browser when returning to AI', async () => {
   history = [linked];
   await open('/ai?session=linked');
   history = [linked, free];
-  rememberAiTab(free.id);
+  seedLegacyTab(free.id);
   await go('/ai');
-  await until(() => !!row('free-a') && !input().disabled);
-  expect(aiTabChoice().id).toBe('free');
+  expect(get('[data-chat-row]')).toBeNull();
+  expect(scope().value).toBe('general');
+  expect(legacyTabId()).toBe('free');
   expect(api.upsertAiSession).not.toHaveBeenCalled();
 });
 
@@ -243,38 +255,38 @@ it('retains the return to the original passage after consuming the discussion li
 });
 
 it('reads a just-arrived notification branch before consuming the deep link on this page', async () => {
-  rememberAiTab(free.id);
+  seedLegacyTab(free.id);
   await open('/ai?session=linked');
   history = [alternate(linked), free];
   await go('/ai?session=linked&message=linked-q&answer=alternate');
   await until(() => !!row('alternate') && !current.search.includes('message='));
   expect(host.textContent).not.toContain('此会话中找不到原消息');
-  expect(aiTabChoice().id).toBe('free');
+  expect(legacyTabId()).toBe('free');
   expect(stream).not.toHaveBeenCalled();
 });
 
 it.each(['linked', 'free', 'library'])('opens a notification on its exact %s sibling without replacing the main entry', async id => {
   const pinned = id === 'free' ? library : free;
-  rememberAiTab(pinned.id);
+  seedLegacyTab(pinned.id);
   history = history.map(s => s.id === id ? alternate(s) : s);
   await open();
   await go('/ai?session=' + id + '&message=' + id + '-q&answer=' + id + '-a');
   await until(() => !!row(id + '-a') && !current.search.includes('message='));
   expect(row('alternate')).toBeNull();
-  expect(aiTabChoice().id).toBe(pinned.id);
+  expect(legacyTabId()).toBe(pinned.id);
   await go('/ai');
-  await until(() => !!row(pinned.id + '-a') && !input().disabled);
+  await until(() => !get('[data-chat-row]') && !input().disabled);
   expect(api.upsertAiSession).not.toHaveBeenCalled();
   expect(stream).not.toHaveBeenCalled();
 });
 
-it('leaves a notification preview on the same session and returns to the saved branch', async () => {
+it('leaves a notification preview for a fresh conversation', async () => {
   history = [alternate(free)];
-  rememberAiTab(free.id);
+  seedLegacyTab(free.id);
   await open('/ai?session=free&message=free-q&answer=free-a');
   await until(() => !!row('free-a'));
   await go('/ai');
-  await until(() => !!row('alternate') && !input().disabled);
+  await until(() => !get('[data-chat-row]') && !input().disabled);
   expect(row('free-a')).toBeNull();
   expect(api.upsertAiSession).not.toHaveBeenCalled();
 });
@@ -372,7 +384,7 @@ it.each([1, 2])('restores branch %i on back and keeps sibling attachments separa
 
 it('preserves a viewed sibling when a reconnect unmounts the page, then leaves it on the next main entry', async () => {
   history = [alternate(free)];
-  rememberAiTab(free.id);
+  seedLegacyTab(free.id);
   await open('/ai?session=free&message=free-q&answer=free-a');
   await until(() => !!row('free-a') && !current.search.includes('message='));
   await type('旧回答的下一问');
@@ -384,7 +396,7 @@ it('preserves a viewed sibling when a reconnect unmounts the page, then leaves i
   expect(row('alternate')).toBeNull();
   expect(input().value).toBe('旧回答的下一问');
   await go('/ai');
-  await until(() => !!row('alternate') && !input().disabled);
+  await until(() => !get('[data-chat-row]') && !input().disabled);
   expect(row('free-a')).toBeNull();
   expect(api.upsertAiSession).not.toHaveBeenCalled();
   expect(stream).not.toHaveBeenCalled();
@@ -475,7 +487,7 @@ it('keeps book metadata chat usable without sending a null file version', async 
 
 it('reads follow-ups only for the visible answer and keeps the entry and draft across a background title update', async () => {
   history = [alternate(linked), free];
-  rememberAiTab(free.id);
+  seedLegacyTab(free.id);
   const receipt = {
     sessionId: linked.id, submissionId: 'original', requestId: 'one', status: 'done' as const,
     canStop: false, seq: 3, unread: false, updatedAtMs: 8, questionId: 'linked-q', messageId: 'linked-a',
@@ -497,17 +509,17 @@ it('reads follow-ups only for the visible answer and keeps the entry and draft a
   expect(input().value).toBe('我已有独立草稿');
   await click(followUp);
   expect(input().value).toBe('我已有独立草稿\n第一版的追问');
-  expect(aiTabChoice().id).toBe('free');
+  expect(legacyTabId()).toBe('free');
   await go('/ai');
-  await until(() => !!row('free-a') && !input().disabled);
+  await until(() => !get('[data-chat-row]') && !input().disabled);
   expect(input().value).toBe('');
   expect(get('[aria-label="本轮追问"]')).toBeNull();
   expect(stream).not.toHaveBeenCalled();
   expect(vi.mocked(fetch).mock.calls.every(([url]) => url === '/api/preferences/values/ai')).toBe(true);
 });
 
-it('starts a new independent draft from book history, permits explicit association, then returns to the global choice', async () => {
-  rememberAiTab(library.id);
+it('starts a new independent draft from book history, permits explicit association, then returns to free chat', async () => {
+  seedLegacyTab(library.id);
   cloudState.setItem(draftKey(''), '无书草稿');
   cloudState.setItem(draftKey('', book.bookKey), '这本书的草稿');
   await open('/ai?session=linked');
@@ -519,13 +531,13 @@ it('starts a new independent draft from book history, permits explicit associati
   await change(association(), 'book');
   expect(input().value).toBe('这本书的草稿');
   expect(scope().value).toBe('whole_book');
-  expect(aiTabChoice().id).toBe(library.id);
+  expect(legacyTabId()).toBe(library.id);
   await fresh();
   expect(scope().value).toBe('general');
   expect(association().value).toBe('');
   expect(input().value).toBe('无书草稿');
   await go('/ai');
-  await until(() => !!row('library-a') && !input().disabled);
+  await until(() => !get('[data-chat-row]') && !input().disabled);
   expect(api.upsertAiSession).not.toHaveBeenCalled();
   expect(stream).not.toHaveBeenCalled();
 });
@@ -617,7 +629,7 @@ it.each(['implicit', 'whole_book', 'library', 'general'])('hands the reader only
 
 it.each(['saved', 'historical'])('keeps the explicit %s branch when returning to its book without adopting the book as the main entry', async mode => {
   history = [alternate(linked), library];
-  rememberAiTab(library.id);
+  seedLegacyTab(library.id);
   await open('/ai?session=linked' + (mode === 'historical' ? '&message=linked-q&answer=linked-a' : ''));
   await until(() => !!row(mode === 'historical' ? 'linked-a' : 'alternate') && !current.search.includes('message='));
   await click(get('[title="打开阅读《合成书》"]'));
@@ -628,7 +640,7 @@ it.each(['saved', 'historical'])('keeps the explicit %s branch when returning to
   expect(get('[data-reader-chat="linked"]').dataset.readerAnswer).toBe(mode === 'historical' ? 'linked-a' : 'alternate');
   expect(get('[data-reader-chat="linked"]').dataset.readerScope).toBeUndefined();
   expect(JSON.stringify(current.state)).not.toContain('linked-a');
-  expect(aiTabChoice().id).toBe(library.id);
+  expect(legacyTabId()).toBe(library.id);
   expect(stream).not.toHaveBeenCalled();
 });
 
@@ -646,7 +658,7 @@ it.each(['answer', 'question', 'different book', 'different location', 'second c
       { ...linked.messages[0], selection: mode === 'question' ? selection : undefined },
       { ...linked.messages[1], selection: mode === 'question' ? undefined : selection, citations: [citation] },
     ] }, free];
-    rememberAiTab(free.id);
+    seedLegacyTab(free.id);
     await open('/ai?session=linked');
     await click(get('[data-testid="ai-citation-' + index + '"]'));
     const original = mode === 'answer' || mode === 'question';
@@ -656,18 +668,18 @@ it.each(['answer', 'question', 'different book', 'different location', 'second c
     const query = new URLSearchParams(current.search);
     expect(query.get('cfi')).toBe(citation.locator);
     expect(query.get('sha')).toBe(original ? 'former-edition' : null);
-    expect(aiTabChoice().id).toBe('free');
+    expect(legacyTabId()).toBe('free');
   },
 );
 
 it.each(['general', 'library', 'whole_book'])('adopts an accepted %s question only for an unlinked conversation', async selected => {
-  rememberAiTab(free.id);
+  seedLegacyTab(free.id);
   await open('/ai?session=linked');
   await fresh();
   if (selected === 'whole_book') await change(association(), 'book');
   else if (selected === 'library') await change(scope(), 'library');
   await type('这是另一条新问题');
-  expect(aiTabChoice().id).toBe('free');
+  expect(legacyTabId()).toBe('free');
   expect(api.upsertAiSession).not.toHaveBeenCalled();
   await click(send());
   await until(() => stream.mock.calls.length === 1);
@@ -677,12 +689,12 @@ it.each(['general', 'library', 'whole_book'])('adopts an accepted %s question on
   expect(request.currentCfi).toBeUndefined();
   expect(request.chapterHref).toBeUndefined();
   expect(request.chapterText).toBeUndefined();
-  expect(aiTabChoice().id).toBe(selected === 'whole_book' ? 'free' : request.sessionId);
+  expect(legacyTabId()).toBe('free');
   expect(api.upsertAiSession).toHaveBeenCalledOnce();
 });
 
 it('keeps a late acceptance out of the selected history and preserves the next draft', async () => {
-  rememberAiTab(free.id);
+  seedLegacyTab(free.id);
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
   vi.mocked(api.upsertAiSession).mockImplementationOnce(async (id, value) => {
@@ -700,7 +712,7 @@ it('keeps a late acceptance out of the selected history and preserves the next d
   expect(row('library-a')).toBeTruthy();
   await act(async () => { release(); await pending; });
   await until(() => stream.mock.calls.length === 1 && !client.isFetching());
-  expect(aiTabChoice().id).toBe('library');
+  expect(legacyTabId()).toBe('free');
   expect(row('library-a')).toBeTruthy();
   expect(input().value).toBe('');
   await fresh();
@@ -766,15 +778,15 @@ it.each([
   expect(stream).not.toHaveBeenCalled();
 });
 
-it.each(['restore', 'choose', 'new', 'accepted'])(
+it.each(['choose', 'new', 'accepted'])(
   'keeps the session list reopened during %s until Back or an explicit link takes over', async action => {
     // The app renders Routes with an explicit location during reader
     // transitions. This also reports POP for ordinary in-page replacements.
     vi.spyOn(theme, 'useAnxTheme').mockReturnValue({
       prefs: {}, tokens: {}, reduceMotion: true,
     } as ReturnType<typeof theme.useAnxTheme>);
-    rememberAiTab('library');
-    const url = action === 'restore' ? '/ai' : action === 'accepted' ? '/ai?session=' : '/ai?session=linked';
+    seedLegacyTab('library');
+    const url = action === 'accepted' ? '/ai?session=' : '/ai?session=linked';
     const list = () => get('aside');
     const show = () => click(get('[aria-label="会话列表"]'));
     const release = holdNavigation('origin');
@@ -797,8 +809,7 @@ it.each(['restore', 'choose', 'new', 'accepted'])(
         await until(() => stream.mock.calls.length === 1);
       }
       expect(current.key).toBe('origin');
-      expect(window.location.search).toBe('?session=' + (action === 'restore' ? 'library'
-        : action === 'choose' ? 'free' : action === 'new' ? '' : stream.mock.calls[0][0].sessionId));
+      expect(window.location.search).toBe('?session=' + (action === 'choose' ? 'free' : action === 'new' ? '' : stream.mock.calls[0][0].sessionId));
       await show();
       expect(list().classList.contains('hidden')).toBe(false);
     } finally {
@@ -806,13 +817,8 @@ it.each(['restore', 'choose', 'new', 'accepted'])(
     }
     await until(() => current.key !== 'origin');
     expect(list().classList.contains('hidden')).toBe(false);
-    if (action === 'restore') {
-      await go('/ai?session=linked');
-      expect(row('linked-a')).toBeTruthy();
-    } else {
-      await browserMove(-1);
-      expect(current.key).toBe('origin');
-    }
+    await browserMove(-1);
+    expect(current.key).toBe('origin');
     expect(list().classList.contains('hidden')).toBe(true);
   },
 );
@@ -955,7 +961,7 @@ it.each(['', 'book'])('writes the next %s question to the accepted conversation 
 });
 
 it.each(['', 'book'])('consumes only the submitted image and keeps the in-flight follow-up for a new %s chat', async key => {
-  rememberAiTab(library.id);
+  seedLegacyTab(library.id);
   const image = 'data:image/png;base64,YQ==';
   function SeedImage() {
     const parts = useChatParts(draftKey('', key), undefined, key ? book.fileSha256 : undefined);
@@ -984,26 +990,25 @@ it.each(['', 'book'])('consumes only the submitted image and keeps the in-flight
   expect(request.messages.at(-1)?.content).toBe('这次提交附图');
   expect(input().value).toBe('下一问没有附图');
   expect(get('img[alt="待发送的图片"]')).toBeNull();
-  expect(aiTabChoice().id).toBe(key ? library.id : request.sessionId);
+  expect(legacyTabId()).toBe(library.id);
   expect(new URLSearchParams(current.search).get('session')).toBe(request.sessionId);
 });
 
 it('does not let a stale history response take the user out of a deliberate new draft', async () => {
-  rememberAiTab(free.id);
+  seedLegacyTab(free.id);
   let release!: (value: {sessions: AiSession[]}) => void;
   vi.mocked(api.listAiSessions).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
   await act(async () => root.render(
     <QueryClientProvider client={client}><MemoryRouter initialEntries={['/ai']}><Page /></MemoryRouter></QueryClientProvider>,
   ));
-  expect(input().disabled).toBe(true);
-  await fresh();
+  expect(input().disabled).toBe(false);
   await type('我决定先问别的');
   await act(async () => release({ sessions: history }));
   await until(() => !client.isFetching());
   expect(input().value).toBe('我决定先问别的');
   expect(association().disabled).toBe(false);
   expect(row('free-a')).toBeNull();
-  expect(aiTabChoice().id).toBe('free');
+  expect(legacyTabId()).toBe('free');
   expect(stream).not.toHaveBeenCalled();
 });
 
@@ -1028,7 +1033,7 @@ it.each(['send', 'retry', 'edit', 'remove quote', 'different edition'])(
       { ...linked.messages[0], content: '「历史中的原文」\n原问题', selection, readingOrigin }, linked.messages[1],
     ] }, free];
     cloudState.setItem(libraryStorageKey('tool-defaults-v1'), JSON.stringify({ current_chapter_content: true }));
-    rememberAiTab(free.id);
+    seedLegacyTab(free.id);
     await act(async () => root.render(<SeedSelection />));
     await open('/ai?session=linked');
     await type('下一问的内容');
@@ -1065,7 +1070,7 @@ it.each(['send', 'retry', 'edit', 'remove quote', 'different edition'])(
     expect(request.chapterText).toBeUndefined();
     expect(request.pdfImagePage).toBeUndefined();
     expect(request.grants).not.toContain('current_chapter_content');
-    expect(aiTabChoice().id).toBe('free');
+    expect(legacyTabId()).toBe('free');
   },
 );
 
@@ -1262,6 +1267,7 @@ it.each(['return', 'cancel', 'deleted', 'changed URL'])(
     const original = input();
     await type('留在原对话');
     expect(disclosure().open).toBe(false);
+    expect(disclosure().querySelector('details')).toBeNull();
     expect(disclosure().querySelector('summary')?.textContent).toContain('已查对话正文');
     expect(current.search).toBe('?session=free');
     await click(disclosure().querySelector('summary')!);

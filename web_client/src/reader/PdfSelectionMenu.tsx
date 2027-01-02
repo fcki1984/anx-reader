@@ -1,6 +1,7 @@
 import { PassageDiscussions } from './PassageDiscussions';
 import { useImperativeHandle, useLayoutEffect, useState, type Ref, type RefObject } from 'react';
 import {
+  ArrowUpToLine,
   BookOpen,
   ChevronLeft,
   Copy,
@@ -11,12 +12,17 @@ import {
   MessageCircle,
   NotebookPen,
   Palette,
+  Pilcrow,
   Quote,
   Search,
   Share2,
+  Text,
+  TextCursor,
   Underline,
+  Undo2,
   X,
 } from 'lucide-react';
+import { adjustPdfSelection, type NativePdfRange, type PdfScope } from './pdfSelectionRange';
 import { decodePdfRegionAnchor, decodePdfSelectionAnchor } from './locators';
 import type { SelectionContext } from './explainText';
 import { SelectionResult } from './SelectionResult';
@@ -36,6 +42,7 @@ export interface PdfTextSelectionPopup {
   bottom?: number;
   contextText?: SelectionContext;
   nativePage?: string;
+  nativeRange?: NativePdfRange;
 }
 
 type Mode = 'main' | 'extra' | 'color' | 'search' | 'translate' | 'explain';
@@ -48,12 +55,12 @@ interface Props {
   allowCopy: boolean;
   backRef: Ref<() => boolean>;
   close: () => void;
-  mark: (color: string, automatic?: boolean) => Promise<void>;
+  mark: (value: PdfTextSelectionPopup, color: string, automatic?: boolean) => Promise<void>;
   pane?: RefObject<HTMLElement | null>;
-  ask?: () => void;
-  thought: () => void;
-  share: () => void;
-  stage: () => void;
+  ask?: (value: PdfTextSelectionPopup) => void;
+  thought: (value: PdfTextSelectionPopup) => void;
+  share: (value: PdfTextSelectionPopup) => void;
+  stage: (value: PdfTextSelectionPopup) => void;
   narrate?: (offset: number) => void;
 }
 
@@ -79,7 +86,7 @@ export function pdfMenuPosition(
 export function PdfSelectionMenu({
   bookKey,
   fileSha256,
-  selection,
+  selection: original,
   labels = true,
   marks,
   allowCopy,
@@ -93,6 +100,8 @@ export function PdfSelectionMenu({
   stage,
   narrate,
 }: Props) {
+  const [history, setHistory] = useState<{ value: PdfTextSelectionPopup; scope?: PdfScope }[]>([{ value: original }]);
+  const { value: selection, scope } = history.at(-1)!;
   const [bounds, setBounds] = useState<DOMRect>();
   useLayoutEffect(() => {
     const host = pane?.current;
@@ -125,10 +134,10 @@ export function PdfSelectionMenu({
   const canMark = Number.isSafeInteger(selection.pageNumber) &&
     (anchor?.startPage ?? area?.pageNumber) === selection.pageNumber && !!selection.text.trim();
   const auto = useAutomaticSelection(
-    anchor ? selection.gesture : undefined,
+    anchor && history.length === 1 ? selection.gesture : undefined,
     async () => selection.stillSelected?.() === true,
     () => setMode('translate'),
-    anchor && anchor.startPage === anchor.endPage ? () => mark(marks.color, true) : undefined,
+    anchor && anchor.startPage === anchor.endPage ? () => mark(selection, marks.color, true) : undefined,
   );
   const item = selectionActions(labels);
   const switchMode = (next: Mode) => {
@@ -138,13 +147,29 @@ export function PdfSelectionMenu({
   };
   useImperativeHandle(backRef, () => () => {
     if (mode === 'main') return false;
-    switchMode(mode === 'color' ? 'extra' : 'main');
+    switchMode(mode === 'color' || mode === 'search' ? 'extra' : 'main');
     return true;
   });
+  const adjust = (kind: PdfScope) => {
+    auto.manual();
+    const previous = history.at(-2);
+    const origin = kind === 'restore' ? previous?.value : kind === 'previous' ? selection : original;
+    const updated = origin && adjustPdfSelection(origin, kind);
+    if (!updated) {
+      setError(kind === 'previous' ? '本页没有可继续添加的上段。' : '当前位置无法调整选文，请重新选择。');
+      return;
+    }
+    setError('');
+    if (kind === 'restore') {
+      setHistory([...history.slice(0, -2), { value: updated, scope: previous?.scope }]);
+    } else if (scope !== kind || updated.cfi !== selection.cfi) {
+      setHistory([...history, { value: updated, scope: kind }]);
+    }
+  };
   const save = async (color: string) => {
     setBusy(true);
     try {
-      await mark(color);
+      await mark(selection, color);
     } catch {
       setError('无法保存标记，请重试。');
     } finally {
@@ -159,7 +184,10 @@ export function PdfSelectionMenu({
       setError('无法复制，请检查剪贴板权限或使用 HTTPS。');
     }
   };
-  const more = mode === 'extra' || mode === 'color';
+  const more = mode === 'extra' || mode === 'color' || mode === 'search';
+  const canAdjust = anchor && !!selection.nativeRange;
+  const row = 'flex flex-wrap items-center justify-center p-1.5';
+  const compact = canMark && ask && allowCopy ? ' @max-[348px]:[&>button]:flex-[0_1_25%]' : '';
   return (
     <div
       data-pdf-selection
@@ -168,46 +196,57 @@ export function PdfSelectionMenu({
       aria-label={ask ? 'PDF 选文操作' : '参考选文操作'}
       className="anx-panel @container fixed z-40 overflow-auto overscroll-contain text-[var(--anx-on-surface)] shadow-xl"
       style={position}
+      onMouseDown={(e) => {
+        if (e.target instanceof Element && e.target.closest('button')) e.preventDefault();
+      }}
     >
       <fieldset disabled={busy} className="min-w-0">
-        <div className="flex flex-wrap justify-center p-1.5 @max-[496px]:[&>button]:flex-[0_1_20%]">
+        <div className="flex items-center gap-1 border-b border-[var(--anx-outline-variant)] pl-3">
+          <span className="min-w-0 flex-1 truncate text-sm" dir="auto">{selection.text}</span>
+          <button type="button" className="grid size-12 shrink-0 place-items-center rounded-full"
+            title="关闭选文菜单" aria-label="关闭选文菜单" onClick={close}><X size={18} /></button>
+        </div>
+        <div role="group" aria-label="首行操作" className={row + compact}>
           {allowCopy && item(Copy, '复制', copy)}
-          {ask && item(MessageCircle, '问 AI', ask)}
-          {item(Search, '网页搜索', () => switchMode('search'), mode === 'search', false, undefined, '搜索')}
+          {canMark && item(NotebookPen, '写想法', () => thought(selection))}
           {item(Languages, '翻译', () => switchMode('translate'), mode === 'translate')}
           {item(BookOpen, '解释', () => switchMode('explain'), mode === 'explain')}
-          {anchor && narrate &&
-            item(
-              Headphones,
-              '从选中处朗读',
-              () => narrate(anchor.startOffset),
-              undefined,
-              false,
-              undefined,
-              '朗读',
-            )}
-          {canMark && item(NotebookPen, '写想法', thought)}
+          {ask && item(MessageCircle, '问 AI', () => ask(selection))}
           {canMark &&
             item(marks.markType === 'highlight' ? Highlighter : Underline, '标记', () => save(marks.color))}
           {item(Ellipsis, '更多', () => switchMode(more ? 'main' : 'extra'), more)}
-          {item(X, '关闭选文菜单', close, undefined, false, undefined, '关闭')}
         </div>
         <div className="bg-[var(--anx-surface-container-high)] border-[var(--anx-outline-variant)] not-empty:border-t">
+          {mode === 'main' && canAdjust && (
+            <div className={row} role="group" aria-label="选文范围">
+              {item(TextCursor, '选词', () => adjust('word'), scope === 'word')}
+              {item(Text, '整句', () => adjust('sentence'), scope === 'sentence')}
+              {item(Pilcrow, '整段', () => adjust('paragraph'), scope === 'paragraph')}
+              {item(ArrowUpToLine, '加上段', () => adjust('previous'), scope === 'previous')}
+              {item(Undo2, '撤销', () => adjust('restore'), undefined, history.length === 1)}
+            </div>
+          )}
+          {mode === 'main' && area && (
+            <p className="px-3 py-2 text-sm">识别区域 · 拖动选区边缘调整范围</p>
+          )}
           {legacyPageOnly && mode === 'main' && (
             <p className="px-3 py-2 text-sm">网页会完整保存这段选文。旧版客户端可查看选文、回到起始页，但不能高亮超过 8 页的选文。</p>
           )}
           {mode === 'extra' && (
-            <div className="flex flex-wrap justify-center p-1.5">
-              {item(Share2, '摘录分享卡', share)}
-              {canMark && item(Quote, '暂存为出处', stage)}
+            <div className={row + (labels ? ' [&>button]:basis-[76px] @max-[420px]:[&>button]:basis-1/3' : '')}
+              role="group" aria-label="更多操作">
+              {item(Search, '网页搜索', () => switchMode('search'))}
+              {item(Share2, '摘录卡', () => share(selection))}
+              {canMark && item(Quote, '暂存为出处', () => stage(selection))}
               {canMark && item(Palette, '标记样式', () => switchMode('color'))}
+              {anchor && narrate && item(Headphones, '从选中处朗读', () => narrate(anchor.startOffset))}
             </div>
           )}
-          {mode === 'search' && <SelectionSearch text={selection.text} labels={labels} />}
-          {mode === 'color' && (
+          {(mode === 'search' || mode === 'color') && (
             <div className="flex items-center px-1">
               <div>{item(ChevronLeft, '返回更多', () => switchMode('extra'))}</div>
-              <SelectionPalette marks={marks} labels={labels} save={save} />
+              {mode === 'search' ? <SelectionSearch text={selection.text} labels={labels} /> :
+                <SelectionPalette marks={marks} labels={labels} reference={!ask} save={save} />}
             </div>
           )}
           {(mode === 'translate' || mode === 'explain') && (

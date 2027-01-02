@@ -24,7 +24,6 @@ import {AutomaticMemory,PersonalMemory} from '/src/components/PersonalMemory.tsx
 import {api} from '/src/api/client.ts';
 import {openWebState} from '/src/api/webStateApi.ts';
 import {useSyncEvents} from '/src/api/useSyncEvents.ts';
-import {aiTabChoice} from '/src/api/sessionChoice.ts';
 import '/src/index.css';
 const me = await api.me();
 await openWebState(me);
@@ -32,7 +31,7 @@ const client = new QueryClient();
 client.setQueryData(['auth','me'], me);
 const h=React.createElement;
 const panel = location.search==='?settings' ? h(AutomaticMemory)
-  : location.search==='?memory' ? h(PersonalMemory,{sessionId:aiTabChoice().id}) : h(AiPage);
+  : location.search==='?memory' ? h(PersonalMemory) : h(AiPage);
 const router=h(MemoryRouter,{initialEntries:['/ai']},panel);
 function Connected() {
   useSyncEvents({enabled:true,currentDeviceId:me.deviceId});
@@ -203,7 +202,7 @@ try {
   await page.getByText('记忆 · 当前云库', { exact: true }).click();
   const enabled = page.getByLabel('开启记忆');
   assert.equal(await enabled.isChecked(), false);
-  await page.getByText('提取模型 · memory').waitFor();
+  assert.equal(await page.getByText(/提取模型 ·|按场景指定模型/).count(), 0);
   const rule = page.getByLabel('自动记忆规则');
   const longRule = 'Long rule. '.repeat(130) + 'last-rule-marker';
   await rule.fill(longRule);
@@ -221,12 +220,9 @@ try {
   assert.deepEqual(await page.getByLabel('生效记忆').locator('li').allTextContents(), ['secret-two']);
   if (process.env.EVIDENCE) await page.screenshot({ path: path.join(process.env.EVIDENCE, 'settings.png'), fullPage: true });
   await page.goto(url);
-  await page.getByText('saved answer', { exact: true }).first().waitFor();
-  assert.equal(await toggle.count(), 0);
-  const create = page.getByTestId('ai-new-session-btn');
-  if (!await create.isVisible()) await button('会话列表').click();
-  await create.click();
-  await page.getByText('saved answer', { exact: true }).first().waitFor({ state: 'detached' });
+  await page.locator('.anx-conversation-heading .anx-chat-title').filter({ hasText: '新会话' }).waitFor();
+  assert.equal(await page.locator('[data-chat-row]').count(), 0);
+  assert.equal(await page.getByTestId('ai-scope-select').inputValue(), 'general');
   assert.equal(await toggle.count(), 0);
   await page.getByLabel('输入你的阅读问题…').fill('I prefer short examples.');
   await button('发送').click();
@@ -265,7 +261,7 @@ try {
   second.on('pageerror', err => errors.push(err.message));
   await second.goto(url + '?settings');
   await second.getByText('记忆 · 当前云库', { exact: true }).click();
-  await second.getByText('提取模型 · memory').waitFor();
+  assert.equal(await second.getByText(/提取模型 ·/).count(), 0);
   assert.equal(await second.getByLabel('开启记忆').isChecked(), true);
   assert.equal(await second.getByLabel('自动记忆规则').inputValue(), 'Save only durable preferences.');
   await second.getByText(/上次检查.*新增 1 条/).waitFor();

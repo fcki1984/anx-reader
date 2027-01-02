@@ -1,3 +1,4 @@
+import { BookCabinetButton } from './CabinetDialogs';
 import { indexedPassage, useSearchPassages } from './SearchPassages';
 import { newSearchDraft } from '../api/useChatDraft';
 import { PdfOriginalPages } from '../reader/PdfOriginalPages';
@@ -233,6 +234,7 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
       aria-label="全库搜索"
       className="anx-panel fixed bottom-auto mx-auto mt-0 w-[min(96vw,42rem)] max-w-none overflow-hidden shadow-xl backdrop:bg-black/40"
       onCancel={(e) => {
+        if (e.target !== e.currentTarget) return;
         e.preventDefault();
         if (preview) setPreview(undefined);
         else onClose();
@@ -446,6 +448,11 @@ function SearchDialog({ onClose, initialQuery = '', rememberShelf }: SearchProps
                         {h.snippet.post}
                       </span>
                     </button>
+                    {h.entityType === 'book' && h.format && (
+                      <div className="mb-2 ml-1 flex shrink-0 items-center">
+                        <BookCabinetButton compact book={{ bookKey: h.bookKey, title: h.title, format: h.format }} />
+                      </div>
+                    )}
                     </div>
                   </div>
                 );

@@ -99,7 +99,7 @@ it('keeps the normal AI link and the focused draft when a background answer fini
       <Route path="/ai" element={<Editor />} />
     </Route>
   </Routes></MemoryRouter>);
-  const nav = () => [...host.querySelectorAll('nav a')].find(a => a.textContent?.includes('AI 对话')) as HTMLAnchorElement;
+  const nav = () => [...host.querySelectorAll('nav a')].find(a => a.textContent?.includes('AI 会话')) as HTMLAnchorElement;
   await until(() => !!nav()?.querySelector('[aria-label="正在回答"]'));
   expect(nav().getAttribute('href')).toBe('/ai');
   const field = host.querySelector('textarea')!;
@@ -140,7 +140,10 @@ it('keeps versions, hidden conversations and thoughts discoverable without chang
   await click(buttons(row).find(b => b.textContent === '旧话题')!);
   expect(selected).toHaveBeenCalledWith(session);
   expect(links).toEqual([]);
-  await click(buttons(row).find(b => b.textContent === '新回复')!);
+  expect(row.textContent).toBe('旧话题');
+  const unread = row.querySelector<HTMLButtonElement>('[aria-label="新回复"]')!;
+  expect(unread.querySelector('.anx-unread-dot')).not.toBeNull();
+  await click(unread);
   expect(links).toEqual(['/ai?session=one&message=q&answer=again']);
   expect(selected).toHaveBeenCalledOnce();
   expect(alerts().textContent).toContain('3 条未读 · 1 条进行中');
@@ -171,7 +174,7 @@ it('marks only a visibly loaded branch, leaving a different answer to the same q
   expect(vi.mocked(api.readAiTurn).mock.calls).toEqual([[earlier.submissionId, earlier.seq]]);
 });
 
-it('waits for the saved thought reply and expands the original floor on explicit navigation', async () => {
+it('waits for the saved thought reply and focuses the original message on explicit navigation', async () => {
   turns = [thought];
   const noop = async () => {};
   const thread = (notes: CloudNote[], focusThought?: string) =>
@@ -181,10 +184,7 @@ it('waits for the saved thought reply and expands the original floor on explicit
   await render(thread([parent, question]));
   await until(() => !client.isFetching() && !!host.querySelector('[data-thread-note=question]'));
   expect(api.readAiTurn).not.toHaveBeenCalled();
-  await click(buttons().find(b => b.textContent?.includes('收起 1 条回复'))!);
-  await render(thread([parent, question, answer]));
   expect(host.querySelector('[data-thread-note=answer]')).toBeNull();
-  expect(api.readAiTurn).not.toHaveBeenCalled();
   await render(thread([parent, question, answer], 'floor'));
   await until(() => !!host.querySelector('[data-thread-note=answer]'));
   expect(document.activeElement).toBe(host.querySelector('[data-thread-note=question]'));

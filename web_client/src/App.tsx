@@ -20,7 +20,7 @@ import { ReaderPage } from './pages/ReaderPage';
 import { onDemand } from './components/onDemand';
 import { ThemeProvider } from './theme/ThemeContext';
 
-const AiPage = onDemand(() => import('./pages/AiPage').then((m) => m.AiPage), 'AI 对话');
+const AiPage = onDemand(() => import('./pages/AiPage').then((m) => m.AiPage), 'AI 会话');
 const NotesPage = onDemand(() => import('./pages/NotesPage').then((m) => m.NotesPage), '笔记');
 const SettingsPage = onDemand(() => import('./pages/SettingsPage').then((m) => m.SettingsPage), '设置');
 const StatisticsPage = onDemand(

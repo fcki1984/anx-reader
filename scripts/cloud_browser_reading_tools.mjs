@@ -44,8 +44,7 @@ export async function checkReadingTools({
     };
     if (!steps && scenario === 'custom') invoke('load_reading_skill', { skill: skillId });
     if (!steps && scenario === 'built-in') invoke('load_reading_skill', { skill: 'argument' });
-    if (!steps && scenario === 'discovery') invoke('discover_tools', { query: '计算器' });
-    if (steps === 1 && scenario === 'discovery') invoke('calculator', { expression: '83*7' });
+    if (!steps && scenario === 'calculation') invoke('calculator', { expression: '83*7' });
     if (!steps && ['other', 'other-unindexed', 'other-in-book'].includes(scenario))
       invoke('search_book', { query: '山中鸟鸣', bookKey: other });
     if (!steps && scenario === 'pdf-in-book') invoke('search_book', { query: 'needle', bookKey: other });
@@ -106,7 +105,7 @@ export async function checkReadingTools({
     await page.getByLabel('计算器默认权限').selectOption('on');
     await page.getByLabel('当前时间默认权限').selectOption('off');
     await snap('tool-settings');
-    await tab('AI 对话');
+    await tab('AI 会话');
     const ai = page.getByTestId('ai-chat-input');
     const tools = page.locator('summary[aria-label^="工具"]').first();
     const enabled = page.getByLabel('在当前云库启用技能 核对原文');
@@ -151,7 +150,7 @@ export async function checkReadingTools({
     skillId = row.id;
     await button('取消编辑').click();
     await enabled.check();
-    await tab('AI 对话');
+    await tab('AI 会话');
     assert.equal(calls.length, 1);
     console.log(
       'PASS 390px isolated sample trial, save, revision invalidates trust, restore into draft without write, re-enable',
@@ -201,7 +200,7 @@ export async function checkReadingTools({
     const history = (await read('ai/sessions')).sessions[0].messages;
     assert(!JSON.stringify(history).includes('一次只给出一条证据。'));
     assert.equal(history.at(-1).toolSteps[0].skillName, '核对原文');
-    await page.locator('details[aria-label="工具过程"] summary').last().click();
+    await page.locator('[data-chat-role=assistant]:has([data-chat-answer]) .anx-step > summary').last().click();
     await page.getByText('核对原文', { exact: true }).last().waitFor();
     await snap('skill-receipt');
     console.log(
@@ -222,15 +221,15 @@ export async function checkReadingTools({
     assert(await calculator.isChecked());
     await tools.click();
     const status = await send('status', '你有哪些可用工具？');
-    assert.deepEqual(names(status[0]), []);
-    assert(JSON.stringify(status[0]).includes('calculator'));
+    assert.equal(status.length, 1, 'a status answer needs no tool continuation');
+    assert.deepEqual(names(status[0]), ['calculator']);
     assert(!JSON.stringify(status[0]).includes('current_time'));
-    const lookup = await send('discovery', '请帮忙处理这个问题');
-    assert.deepEqual(names(lookup[0]), ['discover_tools']);
-    assert(names(lookup[1]).includes('calculator'));
-    assert(JSON.stringify(lookup[2]).includes('581'));
+    const calculation = await send('calculation', '请帮忙计算 83 乘 7');
+    assert.equal(calculation.length, 2);
+    for (const request of calculation) assert.deepEqual(request.tools, status[0].tools);
+    assert(calculation[1].messages.some(m => m.role === 'tool' && m.content.includes('581')));
     console.log(
-      'PASS positive and negative session grants persist, confirm follow defaults, status offers no calls, discovery then calculation',
+      'PASS session grants persist, library defaults restore, the authorized tool list stays stable through calculation',
     );
     await tools.click();
     await page.getByLabel('本对话使用工具与技能').uncheck();
@@ -307,7 +306,7 @@ export async function checkReadingTools({
     assert.equal(builtin.function.parameters.properties.skill.enum.length, 8);
     assert(!JSON.stringify(calls[before]).includes('复核提议的指令。'));
     assert(JSON.stringify(calls[before + 1]).includes('Self-check:'));
-    await page.locator('details[aria-label="工具过程"] summary').last().click();
+    await page.locator('[data-chat-role=assistant]:has([data-chat-answer]) .anx-step > summary').last().click();
     await page.getByText('论证还原', { exact: true }).last().waitFor();
     await snap('inbook-argument');
     const bound = (await read('ai/sessions')).sessions.find((s) => s.bookKey === other);

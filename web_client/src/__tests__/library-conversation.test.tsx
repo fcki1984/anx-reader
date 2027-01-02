@@ -223,7 +223,10 @@ it('selecting a branch keeps all records on disk but hides sibling replies, imag
       picker.dispatchEvent(new Event('change', { bubbles: true }));
     });
     expect(target.querySelector('img')?.src).toContain('sessionId=saved&revision=42&position=0');
-    expect(target.querySelector('details[aria-label="模型用量"]')?.textContent).toContain('75.0%');
+    const usage = target.querySelector<HTMLButtonElement>('[aria-label="整条回答用量"]')!;
+    act(() => usage.click());
+    expect(document.querySelector('[aria-label="整条回答的用量"]')?.textContent).toContain('cached_tokens:30');
+    act(() => usage.click());
     expect(target.textContent).not.toContain('private-tool');
     expect(target.textContent).not.toContain('private summary');
     await act(async () => {

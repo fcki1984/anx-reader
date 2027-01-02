@@ -14,7 +14,7 @@ export const chunkThreshold = 4 * chunkSize;
 export const concurrency = 3;
 
 type Target =
-  | { purpose: 'import'; groupKey?: string; groupCreatedAt?: string; repairKey?: string }
+  | { purpose: 'import'; groupKey?: string; groupCreatedAt?: string; cabinetPath?: string; repairKey?: string }
   | { purpose: 'edition'; bookKey: string; bookVersion: number };
 export type UploadRecord = {
   id: string;
@@ -376,7 +376,7 @@ export class UploadTask {
         ? ['edition', target.bookKey, target.bookVersion]
         : target.repairKey
           ? ['repair', target.repairKey]
-          : ['import', target.groupKey, target.groupCreatedAt];
+          : ['import', target.groupKey, target.groupCreatedAt, ...(target.cabinetPath ? [target.cabinetPath] : [])];
     const hashes = [];
     for (let start = 0; start < file.size; start += chunkSize) {
       const part = file.slice(start, start + chunkSize);
@@ -547,6 +547,7 @@ export class UploadTask {
           signal,
           id,
           target.groupCreatedAt,
+          ...(target.cabinetPath ? [target.cabinetPath] : []),
         );
       });
       this.checkBook(response);

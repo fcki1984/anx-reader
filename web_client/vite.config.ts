@@ -110,6 +110,8 @@ function retryFailedImports(): Plugin {
 }
 
 export default defineConfig({
+  // Discover the worker-only grammar dependency before opening the first chat.
+  optimizeDeps: { include: ['lowlight'] },
   plugins: [pdfAssets(), readerPaper(), react(), tailwindcss(), readerEngine(), serveRepoFoliateJs(), retryFailedImports()],
   build: {
     rollupOptions: {

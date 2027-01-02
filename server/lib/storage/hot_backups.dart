@@ -144,6 +144,8 @@ class HotBackups {
         };
     try {
       if (_active != null) {
+        logs?.record(LogCategory.backup, operation: LogOperation.scheduleBackup,
+            durationMs: watch.elapsedMilliseconds, level: LogLevel.warning, code: 'backup_busy');
         _save({
           ...state('busy', retryAt(at, nextSlot, 0)),
           'dueAtMs': pending,
@@ -171,7 +173,8 @@ class HotBackups {
           ..remove('snapshotName')
           ..remove('failures');
         _save(completed);
-        logs?.record(LogCategory.backup, durationMs: watch.elapsedMilliseconds);
+        logs?.record(LogCategory.backup, operation: LogOperation.scheduleBackup,
+            durationMs: watch.elapsedMilliseconds);
       });
     } catch (_) {
       // The persisted due time remains recoverable even if a full disk
@@ -189,8 +192,8 @@ class HotBackups {
       } catch (_) {
         _schedule = failed;
       }
-      logs?.record(LogCategory.backup,
-          durationMs: watch.elapsedMilliseconds, code: 'failed');
+      logs?.record(LogCategory.backup, operation: LogOperation.scheduleBackup,
+          durationMs: watch.elapsedMilliseconds, code: 'backup_retry');
     } finally {
       _checking = false;
       _arm();

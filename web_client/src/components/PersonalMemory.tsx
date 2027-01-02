@@ -89,9 +89,7 @@ function Sources({ sources = [], session, onOpen }: {
   );
 }
 
-export function AutomaticMemory({ expanded = false, modelLink }: {
-  expanded?: boolean; modelLink?: ReactNode;
-} = {}) {
+export function AutomaticMemory({ expanded = false }: { expanded?: boolean } = {}) {
   useMemoryChanges();
   const { values, set, saved, merge } = useAiSettings(settingsKey(), memorySettings);
   const [status, show] = useState('');
@@ -106,9 +104,6 @@ export function AutomaticMemory({ expanded = false, modelLink }: {
     <section className="anx-panel min-w-0 p-4 [overflow-wrap:anywhere]">
       <details open={expanded || undefined}>
         <summary className="cursor-pointer font-semibold">记忆 · 当前云库</summary>
-        <p className="mt-2 text-sm">
-          开启后，书内外对话和想法、批注 @AI 每轮都会把本云库全部生效记忆发给对话供应商。无关条目也会发送并占用上下文。关闭后停止发送和自动提取，保留已有记忆。
-        </p>
         <form
           className="mt-3 grid gap-3 text-sm"
           onChange={() => show('')}
@@ -167,17 +162,15 @@ export function AutomaticMemory({ expanded = false, modelLink }: {
             {active.enabled && active.attachAll && active.scope !== 'global' && hasLegacyMemoryRefusal() && (
               <small>旧版中单独关闭记忆的会话仍停用记忆。下次更改并保存此开关后，所有会话统一生效。</small>
             )}
-            <div className={row}>
-              <span className="font-medium">提取模型 · {current?.label ?? '未配置或不可用'}</span>
-              {modelLink}
-            </div>
             {!current && <p>没有可用的提取模型时，仍能手动管理记忆，主对话照常进行。</p>}
-            <p>
-              回答保存后，后台只从你这次写下的内容提取长期信息。即使附了图片或选文，你另写的偏好仍可记住。
-              选文、图片、引用、代码和 AI 回复不作为记忆来源。重答和 @AI 不提取。
-            </p>
+            <p>{values.enabled && values.attachAll
+              ? '每轮附带全部生效记忆。回答保存后，后台提取你的长期偏好。'
+              : values.enabled ? '旧版自动保存仍开启，不附带已有记忆。' : '暂停提取和附带，保留已有记忆。'}</p>
             <details>
               <summary className="cursor-pointer py-1">哪些内容会发给模型？</summary>
+              <p>开启后，书内外会话和想法、批注 @AI 每轮都会把本云库全部生效记忆发给对话供应商。无关条目也会发送并占用上下文。</p>
+              <p>回答保存后，后台只从你这次写下的内容提取长期信息。即使附了图片或选文，你另写的偏好仍可记住。
+                选文、图片、引用、代码和 AI 回复不作为记忆来源。重答和 @AI 不提取。</p>
               <p>提取模型会收到你本轮的独立表达和提取规则。单独写「不要记住」等明确指令会停止本轮提取。要确保内容不发给提取模型，请先关闭记忆。</p>
               <p>
                 只有已收到本轮记忆的对话模型才能对照这些记忆查重、更正。两项任务使用同一模型和接口时可一起核对。

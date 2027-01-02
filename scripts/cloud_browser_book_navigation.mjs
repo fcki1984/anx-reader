@@ -91,7 +91,7 @@ try {
     await page.goto(origin + '/read/' + format);
     await first();
     await delay(500);
-    await title(pdf ? '搜索' : '书内搜索').click();
+    await title('书内搜索').click();
     // Existing reader panels reserve one same-URL entry for dismissal.
     await page.waitForFunction(() => history.state?.anxReaderLayer);
     const length = await page.evaluate(() => history.length);
@@ -132,7 +132,7 @@ try {
     await second();
     await back.click();
     await first();
-    await title(pdf ? '目录' : '目录与书签').click();
+    await title('目录与书签').click();
     const query = page.getByPlaceholder('筛选章节标题');
     await query.fill('second');
     const toc = page.locator('aside');
@@ -156,7 +156,7 @@ try {
       await back.click();
       await first();
       console.log('PASS PDF cancel external link without request, internal link and book back');
-      await title('搜索').click();
+      await title('书内搜索').click();
       await input.fill('market');
       await input.press('Enter');
       // A cropped recognition has no offsets for the full page. Only the
@@ -221,7 +221,7 @@ try {
     await delay(1800);
     const before = writes.length;
     const openNotes = async () => {
-      if (pdf) return pdfTool(page, '笔记与批注');
+      if (pdf) return pdfTool(page, '笔记与想法');
       await revealReaderToolbar(page);
       await title('笔记与想法').click();
     };
@@ -289,7 +289,7 @@ try {
     await queryNotes.fill('question');
     await list.getByText('加载更多笔记').click();
     assert.equal((await keys()).length, 68);
-    await row('memo1').getByText('Question 1', { exact: true }).click();
+    await row('memo1').locator('button').first().click();
     await preview.waitFor();
     assert.equal(await preview.getByText('从此处阅读').count(), 0);
     const offset = await list.evaluate((el) => el.scrollTop);

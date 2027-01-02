@@ -97,7 +97,7 @@ export async function checkRevocation({ page, bound, ai, send, read, calls, wait
   const reopen = async () => {
     const screen = await freshReader();
     await screen.getByRole('navigation', { name: '主导航' })
-      .getByRole('link', { name: 'AI 对话', exact: true }).click();
+      .getByRole('link', { name: 'AI 会话', exact: true }).click();
     await screen.waitForURL((u) => u.searchParams.get('session') === bound.id);
     await screen.getByTestId('ai-chat-input').waitFor();
     await screen.locator('summary[aria-label="联网搜索"]').click();

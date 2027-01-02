@@ -132,12 +132,15 @@ export async function handoff(a, waitFor, screenshot, network) {
   await screenshot(a, 'cloud-badge');
   await waitFor(() => a.run('!!' + badge));
   await a.run(badge + '.click()');
-  await waitFor(() => a.run(`!!document.querySelector('aside [title="删除"]')`));
+  await waitFor(() => a.run(`!!document.querySelector('aside .anx-thought-more')`));
+  await a.run(`document.querySelector('aside .anx-thought-more').click()`);
   await a.run(`document.querySelector('aside [title="删除"]').click()`);
+  await waitFor(async () => (await a.text()).includes('只删除这条消息？'));
+  await button('删除');
   await waitFor(async () => (await a.text()).includes('撤销 ('));
   await button('撤销 (');
   await waitFor(() => api(`outbox.pending().every(x=>x.kind!=='delete')`));
-  await waitFor(() => a.run(`document.querySelectorAll('aside [title="删除"]').length===2`));
+  await waitFor(() => a.run(`document.querySelectorAll('aside .anx-thought-more').length===2`));
   console.log(
     'PASS real Foliate thought badge reopened two thoughts, undo restored both before transmission',
   );

@@ -66,6 +66,20 @@ void main() {
             'the later interrupted reply is retained verbatim, not recalled');
     expect(jsonEncode(prompt), contains('archive3'));
     expect(jsonEncode(record), original);
+    final intact = ConversationCodec.prompt(record, tip: 12);
+    final beforeRecall = jsonEncode(intact);
+    String? context;
+    expect(
+        recallTurns(record, 12, '河流 localkeyword', intact,
+            inputBudget: 8192,
+            overhead: 128,
+            options: match,
+            onExcerpt: (excerpt) => context = excerpt),
+        result);
+    expect(jsonEncode(intact), beforeRecall);
+    expect(context, contains('archive3'));
+    expect(context, isNot(contains('archive4')));
+    expect(context, isNot(contains('unrelated')));
     expect(
         recallTurns(record, 12, '河流', prompt,
             inputBudget: 80, overhead: 128, options: match),
@@ -911,8 +925,16 @@ void main() {
             // The third question recalls original pairs within the budget.
             // Include their temporary cost in the upstream sample
             // so this scenario still tests discarding an unused preview.
-            'prompt_tokens':
-                browserScenario ? (chatCount % 4 == 3 ? 3750 : 3530) : 3900,
+            // The book fixture follows four global questions. Its metadata
+            // and unavailable-chapter notice cost 58 extra temporary tokens.
+            // Report them so both fixtures model the same reusable overhead.
+            'prompt_tokens': !browserScenario
+                ? 3900
+                : chatCount % 4 == 3
+                    ? 3750
+                    : chatCount > 4 && body['model'] == 'main'
+                        ? 3588
+                        : 3530,
             'completion_tokens': 2
           }
         }));

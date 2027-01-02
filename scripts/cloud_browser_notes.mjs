@@ -168,7 +168,8 @@ try {
   const put = writes.find((w) => w.pathname === '/api/notes/mark');
   assert.equal(put?.method, 'PUT');
   assert.equal(put.base, '37');
-  assert.deepEqual(Object.keys(put.body).sort(), ['bookKey', 'color']);
+  assert.deepEqual(Object.keys(put.body).sort(), ['bookKey', 'color', 'fileSha256']);
+  assert.equal(put.body.fileSha256, book.fileSha256);
   assert.notEqual(mark.color, '004400');
   assert.equal(mark.readerNote, '已有想法');
   console.log('PASS selecting a second color sends one versioned color-only update');
@@ -215,7 +216,7 @@ try {
   await page.getByTestId('thought-input').fill('仅在线发送的想法');
   await page.evaluate(() => { window.simulateOffline = true; });
   await page.getByLabel('发送想法').click();
-  await page.getByText(/未能保存/).waitFor();
+  await page.getByText(/无法连接云库.*文字留在输入框/).waitFor();
   assert.equal(await page.locator('[data-thread-note]').count(), 0);
   assert.deepEqual(await pending(), []);
   await page.evaluate(() => { window.simulateOffline = false; });

@@ -1,3 +1,4 @@
+import { BookCabinetButton } from '../components/CabinetDialogs';
 import { ReadingAlert } from '../components/ReadingSyncStatus';
 import { PreferenceConflicts } from '../components/PreferenceConflicts';
 import { useReaderExit } from './readerReturn';
@@ -10,7 +11,7 @@ import { isPageWheel, pageWheel } from './pageGestures';
 import { useReaderBack } from './useReaderBack';
 import { type RefObject, useCallback, useImperativeHandle, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Columns2, ChevronDown, ArrowLeft, ChevronLeft, ChevronRight, Grid, Languages, Pause, RotateCw, ScanSearch, Settings2, Timer, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { Columns2, ChevronDown, ArrowLeft, ChevronLeft, ChevronRight, Grid, Scaling, Pause, RotateCw, Settings2, Timer, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { api, ApiError, comicPageUrl, outbox } from '../api/client';
 import type { CloudBook } from '../api/types';
 import { useSharedPreferences } from '../theme/sharedPreferences';
@@ -19,7 +20,7 @@ import { ComicSettings, comicPrefs, type ComicPrefs } from './ComicSettings';
 import { ComicPageImage } from './ComicPageImage';
 import { pageTurns, rotateScan, scanSize, scanTransform, type Scan } from './comicImage';
 import { stripRotationFocus, stripSelection } from './comicStripSelection';
-import { ComicTranslation } from './ComicTranslation';
+import { ComicLens } from './ComicLens';
 import { encodeComicProgress, parseComicProgress } from './locators';
 import { comicPosition, stripAtEnd, type ComicLocation } from './comicPosition';
 import { useEditionDisplay } from './useEditionDisplay';
@@ -182,9 +183,12 @@ function Comic({
   const [pageVisible, setPageVisible] = useState(() => document.visibilityState !== 'hidden');
   const [toolbar, setToolbar] = useState<'default' | 'open' | 'hidden'>('default');
   const chrome = toolbar !== 'hidden';
-  const [drawer, setDrawer] = useState<'settings' | 'thumb' | 'rotate' | 'translate' | 'original' | null>(null);
+  const [drawer, setDrawer] = useState<'settings' | 'thumb' | 'rotate' | 'zoom' | 'lens' | 'original' | null>(null);
   const [picked, setPicked] = useState<number>();
-  const [stripChoices, setStripChoices] = useState<number[]>([]);
+  const lens = drawer === 'lens' || drawer === 'original';
+  const [factor, setFactor] = useState(2.5);
+  const [diameter, setDiameter] = useState(146);
+  const moveLens = useRef<(dx: number, dy: number) => void>(null);
   const choosing = strip && drawer === 'rotate';
   const [slider, setSlider] = useState<number | null>(null);
   const [jump, setJump] = useState('');
@@ -196,10 +200,13 @@ function Comic({
   }, [rawScans, rotation]);
   const failedPreloads = useRef(new Set<number>());
   const [, preloadFailed] = useReducer((version) => version + 1, 0);
-  const [size, setSize] = useState({ w: 1, h: 1 });
+  const [size, setSize] = useState({ w: 1, h: 1, frameHeight: 1 });
+  const frame = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const pane = useRef<HTMLDivElement>(null);
+  const header = useRef<HTMLElement>(null);
+  const toolbarHeight = () => header.current?.offsetHeight || 48;
   // Dismissing a drawer removes its focused button. Restore the comic's
   // keyboard target unless focus has already moved to another reader.
   useEffect(() => {
@@ -233,7 +240,7 @@ function Comic({
   }, !reference);
   const scan = scans.get(page);
   const split = !strip && layout === 'split' && !!scan && scan.width > scan.height;
-  const dismissTool = drawer ? () => setDrawer(null)
+  const dismissTool = drawer ? () => setDrawer(drawer === 'original' ? 'lens' : null)
     : split && whole ? () => setWhole(false) : undefined;
   useImperativeHandle(reference?.backRef, () => dismissTool ?? (() => reference?.onClose()));
   function stripHeight(n: number, scale: number) {
@@ -282,23 +289,15 @@ function Comic({
   const visible = spread(page, second, whole);
   const { start, partner, maybePair, paired, side, pages } = visible;
   const selected = picked && (strip || (paired && pages.includes(picked))) ? picked : page;
-  const stripPicker = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const row = stripPicker.current;
-    const active = row?.querySelector<HTMLElement>('[aria-pressed=true]');
-    if (row && active) row.scrollLeft = active.offsetLeft - (row.clientWidth - active.offsetWidth) / 2;
-  }, [drawer, selected]);
-  function openTool(tool: 'rotate' | 'translate' | 'original') {
-    if (drawer === tool) return setDrawer(null);
-    if (strip) {
-      const { visible, chosen } = stripSelection(root.current!, picked, choosing);
-      const target = choosing && picked ? picked : chosen ?? page;
-      setPicked(target);
-      if (tool !== 'rotate') {
-        setStripChoices(visible.includes(target) ? visible : [target, ...visible]);
-      }
-    } else {
-      setPicked(page);
+  function openTool(tool: 'rotate' | 'lens' | 'zoom' | 'thumb' | 'settings') {
+    if (drawer === tool || (tool === 'lens' && lens)) return setDrawer(null);
+    if (tool === 'thumb') {
+      setThumb(thumbStart);
+      setJump('');
+    }
+    if (tool === 'rotate' || tool === 'lens') {
+      const current = strip ? stripSelection(root.current!, picked, choosing, toolbarHeight()).chosen : undefined;
+      setPicked((choosing || lens) && picked ? picked : current ?? page);
     }
     setDrawer(tool);
   }
@@ -309,7 +308,7 @@ function Comic({
     if (undo && !canUndo) setUndo(undefined);
   }, [undo, canUndo]);
   function applyRotation(next: typeof rotation) {
-    zoomFocus.current = strip ? stripRotationFocus(root.current!, selected) : undefined;
+    zoomFocus.current = strip ? stripRotationFocus(root.current!, selected, toolbarHeight()) : undefined;
     setDisplay({ rotation: next });
     setWhole(false);
     if (!strip) setLoc({ page: selected, fraction: 0, second: false });
@@ -353,7 +352,7 @@ function Comic({
   useLayoutEffect(() => {
     const el = root.current!;
     const measure = () => {
-      if (el.clientWidth > 0 && el.clientHeight > 0) setSize({ w: el.clientWidth, h: el.clientHeight });
+      if (el.clientWidth > 0 && el.clientHeight > 0) setSize({ w: el.clientWidth, h: el.clientHeight, frameHeight: frame.current!.clientHeight });
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -423,7 +422,7 @@ function Comic({
     setWhole(false);
     setLoc(location);
     setPicked(undefined);
-    setDrawer(null);
+    if (!lens) setDrawer(null);
   }
   function visit(next: number, offset = 0, back = false, skipPair = false) {
     if (next < 1 || next > count) return;
@@ -450,7 +449,7 @@ function Comic({
     stage,
     strip,
     zoom,
-    disabled: !!drawer || slider !== null,
+    disabled: (!!drawer && drawer !== 'zoom') || slider !== null,
     scope: JSON.stringify([
       strip ? null : page,
       side,
@@ -467,7 +466,7 @@ function Comic({
       return next >= 1 && next <= count;
     },
     turn: (dir) => step(dir * right),
-    toggle: () => setToolbar(chrome ? 'hidden' : 'open'),
+    toggle: () => drawer === 'zoom' ? setDrawer(null) : setToolbar(chrome ? 'hidden' : 'open'),
     saveZoom: (zoom, focus) => {
       zoomFocus.current = focus;
       if (focus) setLoc(stripBookmark(focus, (n) => stripHeight(n, zoom)));
@@ -506,7 +505,6 @@ function Comic({
       return;
     }
     if (
-      drawer ||
       event.ctrlKey ||
       event.metaKey ||
       event.altKey ||
@@ -515,6 +513,13 @@ function Comic({
           (event.key === ' ' && event.target.matches('button'))))
     )
       return;
+    if (drawer === 'lens' && event.key.startsWith('Arrow')) {
+      event.preventDefault();
+      moveLens.current?.(event.key === 'ArrowRight' ? 13 : event.key === 'ArrowLeft' ? -13 : 0,
+        event.key === 'ArrowDown' ? 13 : event.key === 'ArrowUp' ? -13 : 0);
+      return;
+    }
+    if (drawer && drawer !== 'zoom') return;
     if (event.key === 'ArrowRight') step(right);
     else if (event.key === 'ArrowLeft') step(-right);
     else if (event.key === 'PageDown' || event.key === ' ') step(1);
@@ -565,7 +570,7 @@ function Comic({
     // never reset either axis while scrolling from one tile to the next.
     if (!strip) el.scrollTop = zoom > 1 ? (el.scrollHeight - el.clientHeight) / 2 : 0;
     el.scrollLeft = zoom > 1 ? (el.scrollWidth - el.clientWidth) / 2 : rtl ? el.scrollWidth : 0;
-  }, [strip, strip ? null : page, size, width, side, rtl, paired, display.fit, rotation]);
+  }, [strip, strip ? null : page, size.w, size.frameHeight, width, side, rtl, paired, display.fit, rotation]);
 
   function scroll() {
     const el = root.current;
@@ -640,7 +645,11 @@ function Comic({
     const end = strip && page === count && stripAtEnd(
       stage.current.querySelector<HTMLElement>('[data-comic-page="' + page + '"]'), root.current,
     );
-    const position = accepted.current === loc ? lastSaved.current : comicPosition(loc, count, split, strip, end);
+    // Opening the lens reserves space for its controls. An already read
+    // ending stays read until the reader actually scrolls backwards.
+    const retainEnd = lens && strip && readable.current?.readingPercentage === 1 &&
+      readable.current.lastReadPosition === encodeComicProgress(page, count, fraction);
+    const position = accepted.current === loc ? lastSaved.current : comicPosition(loc, count, split, strip, end || retainEnd);
     setProgress(position.readingPercentage);
     readable.current = { ...position, page };
     if (!reference && !started) {
@@ -732,7 +741,7 @@ function Comic({
             }}
             className="absolute inset-0 flex items-start justify-start border-transparent aria-pressed:border-4 aria-pressed:border-amber-400 aria-pressed:shadow-[inset_0_0_0_2px_#432800]"
           >
-            <span className={'sticky top-14 ml-2 mt-2 rounded-full px-2 py-1 text-xs font-semibold ' +
+            <span style={{ top: toolbarHeight() + 8 }} className={'sticky ml-2 mt-2 rounded-full px-2 py-1 text-xs font-semibold ' +
               (selected === n ? 'bg-amber-400 text-black' : 'bg-black/70 text-white')}>
               {selected === n && '✓ '}第 {n} 页
             </span>
@@ -770,7 +779,7 @@ function Comic({
       navigate('/read/' + encodeURIComponent(current.bookKey) + '?' + params);
     }
   }
-  const compact = size.w < 550;
+  const compact = size.w < 620;
   const thumbStart = Math.floor((page - 1) / 12) * 12 + 1;
   const [thumb, setThumb] = useState(thumbStart);
   return (
@@ -818,10 +827,10 @@ function Comic({
       )}
       {unsupported && <SkippedScans counts={unsupported} />}
       {failure && <div role="alert" className={panel + ' p-2 text-sm'}>{failure}</div>}
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div ref={frame} className="relative flex min-h-0 flex-1 flex-col">
       {chrome && (
-        <header className={panel + ' absolute inset-x-0 top-0 z-10 flex items-center overflow-x-auto py-1.5 ' +
-            (compact ? 'gap-0 px-1 [&>button]:min-w-8' : 'gap-1 px-2')}>
+        <header ref={header} className={panel + ' z-10 flex shrink-0 items-center py-1 ' + (lens ? '' : 'absolute inset-x-0 top-0 ') +
+            (compact ? 'flex-wrap px-1 [&>button]:min-w-8' : 'gap-1 px-2')}>
           {!reference && <>
             <button className={button} title={exit.label} onClick={exit.leave}>
               <ArrowLeft size={18} />
@@ -863,35 +872,27 @@ function Comic({
               {!compact && <span className="ml-1 text-xs">{autoFlip ? '暂停' : '自动翻页'}</span>}
             </button>
           )}
-          <button
-            className={button}
-            title="页面缩略图"
-            onClick={() => {
-              setThumb(thumbStart);
-              setJump('');
-              setDrawer('thumb');
-            }}
-          >
-            <Grid size={17} />
-          </button>
-          <button className={button} title="漫画阅读设置" onClick={() => setDrawer('settings')}>
-            <Settings2 size={18} />
-          </button>
-          {(['original', 'rotate', 'translate'] as const).map((tool) => (
-            <button
-              key={tool}
-              className={button + ' aria-pressed:bg-[var(--anx-primary-container)]'}
-              aria-pressed={drawer === tool}
-              disabled={!screenReady || !fileSha256}
-              title={tool === 'original' ? '高清原图' : tool === 'rotate' ? '旋转漫画' : '漫画翻译'}
-              onClick={() => openTool(tool)}
-            >
-              {tool === 'original' ? <ScanSearch size={17} /> : tool === 'rotate' ? <RotateCw size={17} /> : <Languages size={17} />}
-              {!compact && <span className="ml-1 text-xs">{tool === 'original' ? '原图' : tool === 'rotate' ? '旋转' : '翻译'}</span>}
-            </button>
-          ))}
+          <div role="group" aria-label="漫画阅读菜单" className={compact ? 'grid w-full grid-cols-5' : 'flex gap-1 [&>button]:min-w-14'}>
+            {([
+              ['zoom', '缩放', Scaling, '缩放'],
+              ['rotate', '旋转漫画', RotateCw, '旋转'],
+              ['lens', '放大镜', ZoomIn, '放大镜'],
+              ['thumb', '页面缩略图', Grid, compact ? '缩略图' : '页面缩略图'],
+              ['settings', '漫画阅读设置', Settings2, compact ? '设置' : '漫画阅读设置'],
+            ] as const).map(([tool, title, Icon, text]) => (
+              <button key={tool} title={title} aria-label={tool === 'rotate' ? '旋转' : title}
+                className="flex min-h-11 min-w-0 flex-col items-center justify-center gap-1 rounded-xl px-1 text-xs leading-tight hover:bg-[var(--anx-surface)] disabled:opacity-30 aria-pressed:bg-[var(--anx-primary-container)] aria-pressed:text-[var(--anx-on-primary-container)]"
+                aria-description={tool === 'lens' ? '移动鼠标、拖动镜面或按方向键查看局部原图' : undefined}
+                aria-pressed={tool === 'lens' ? lens : drawer === tool}
+                disabled={(tool === 'rotate' || (tool === 'lens' && !lens)) && (!screenReady || !fileSha256)}
+                onClick={() => openTool(tool)}>
+                <Icon size={19} />{text}
+              </button>
+            ))}
+          </div>
         </header>
       )}
+      <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={root}
         data-testid="comic-viewport"
@@ -899,9 +900,11 @@ function Comic({
         style={{
           overflow: offset ? 'hidden' : 'auto',
           overflowAnchor: 'none',
-          touchAction: choosing ? 'pan-x pan-y' : strip && zoom <= 1 ? 'pan-y' : 'none',
+          cursor: lens ? 'crosshair' : undefined,
+          touchAction: lens ? 'none' : choosing ? 'pan-x pan-y' : strip && zoom <= 1 ? 'pan-y' : 'none',
         }}
-        onClick={drawer && !choosing ? () => setDrawer(null) : undefined}
+        inert={drawer === 'original'}
+        onClick={drawer && drawer !== 'zoom' && !choosing && !lens ? () => setDrawer(null) : undefined}
         onScroll={strip ? scroll : undefined}
         onWheel={e => {
           const el = e.currentTarget;
@@ -972,6 +975,13 @@ function Comic({
               />
             ))}
       </div>
+      {lens && <ComicLens viewport={root} move={moveLens} page={selected}
+        choose={setPicked} rotation={rotation} url={pageUrl(selected, 'original')}
+        ready={screenReady} full={drawer === 'original'} size={size}
+        toggleFull={() => setDrawer(drawer === 'original' ? 'lens' : 'original')}
+        factor={factor} setFactor={setFactor} diameter={diameter} setDiameter={setDiameter}
+        close={() => setDrawer(null)} />}
+      </div>
       {choosing && (
         <aside aria-label="旋转选中原图" className={panel + ' z-10 shrink-0 border-t border-[var(--anx-outline-variant)] px-2 py-1'}>
           <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-x-2">
@@ -980,7 +990,7 @@ function Comic({
                 className="shrink-0 rounded-md bg-black/10"
                 title="定位到选中原图"
                 onClick={() => {
-                  zoomFocus.current = { page: selected, fraction: 0.5, y: (size.h + 48) / 2 };
+                  zoomFocus.current = { page: selected, fraction: 0.5, y: (size.h + toolbarHeight()) / 2 };
                   setLoc(stripBookmark(zoomFocus.current, (n) => stripHeight(n, zoom)));
                 }}
               >
@@ -1006,26 +1016,21 @@ function Comic({
         </aside>
       )}
       {chrome && !choosing && (
-        <footer className={panel + ' absolute inset-x-0 bottom-0 z-10 flex items-center gap-2 px-2 py-1.5 max-[410px]:gap-0 max-[410px]:px-1'}>
-          <button
-            title="缩小"
-            className={button}
-            disabled={zoom <= 0.25}
-            onClick={() => adjustZoom(zoom - 0.25)}
-          >
-            <ZoomOut size={17} />
-          </button>
-          <button title="恢复原始大小" className="h-9 shrink-0 text-xs tabular-nums" onClick={() => adjustZoom(1)}>
-            {Math.round(zoom * 100)}%
-          </button>
-          <button
-            title="放大"
-            className={button}
-            disabled={zoom >= 5}
-            onClick={() => adjustZoom(zoom + 0.25)}
-          >
-            <ZoomIn size={17} />
-          </button>
+        <footer className={panel + ' z-10 flex shrink-0 flex-wrap items-center gap-x-2 px-2 py-1.5 max-[410px]:gap-0 max-[410px]:px-1 ' +
+            (lens ? '' : 'absolute inset-x-0 bottom-0')}>
+          {drawer === 'zoom' && <div role="group" aria-label="整页缩放" className="flex w-full items-center justify-center gap-2 text-sm">
+            整页缩放
+            <button title="缩小" className={button} disabled={zoom <= 0.25} onClick={() => adjustZoom(zoom - .25)}>
+              <ZoomOut size={17} />
+            </button>
+            <button title="恢复原始大小" className={button + ' px-1 text-xs tabular-nums'} onClick={() => adjustZoom(1)}>
+              {Math.round(zoom * 100)}% · 还原
+            </button>
+            <button title="放大" className={button} disabled={zoom >= 5} onClick={() => adjustZoom(zoom + .25)}>
+              <ZoomIn size={17} />
+            </button>
+            <button title="关闭缩放" className={button} onClick={() => setDrawer(null)}><X size={17}/></button>
+          </div>}
           <button
             className={button}
             title={rtl ? '下一页' : '上一页'}
@@ -1063,11 +1068,7 @@ function Comic({
           <button
             className="max-w-[35%] shrink-0 text-xs max-[410px]:pl-1"
             title="跳转到页码"
-            onClick={() => {
-              setThumb(thumbStart);
-              setJump('');
-              setDrawer('thumb');
-            }}
+            onClick={() => openTool('thumb')}
           >
             {slider ?? (paired ? start + '–' + (start + 1) : page)} / {count} ·{' '}
             {slider === null ? percent : Math.round((slider / count) * 100)}%
@@ -1082,34 +1083,7 @@ function Comic({
           </button>
         </footer>
       )}
-      {(drawer === 'translate' || drawer === 'original') && (
-        <ComicTranslation
-          key={JSON.stringify([selected, degrees])}
-          book={book}
-          page={selected}
-          pair={paired ? pages : []}
-          stripPicker={strip && stripChoices.length > 1 && (
-            <div ref={stripPicker} className="relative flex gap-1 overflow-x-auto px-3 pb-2" aria-label="选择原图">
-              {stripChoices.map((n) => (
-                <button key={n} aria-label={`选择第 ${n} 页原图`} aria-pressed={n === selected}
-                  className="flex shrink-0 flex-col items-center rounded-lg border-2 border-transparent px-1 py-0.5 text-xs aria-pressed:border-[var(--anx-primary)] aria-pressed:bg-[var(--anx-primary-container)]"
-                  onClick={() => setPicked(n)}>
-                  <img alt="" className="size-11 object-contain" src={pageUrl(n, 'thumb')}
-                    style={{ transform: `rotate(${90 * pageTurns(rotation, n)}deg)` }} />
-                  第 {n} 页
-                </button>
-              ))}
-            </div>
-          )}
-          choose={setPicked}
-          turns={degrees / 90}
-          url={pageUrl(selected, 'original')}
-          previewOnly={drawer === 'original'}
-          translatePage={() => setDrawer('translate')}
-          close={() => setDrawer(null)}
-        />
-      )}
-      {drawer && drawer !== 'translate' && drawer !== 'original' && !choosing && (
+      {drawer && !lens && drawer !== 'zoom' && !choosing && (
         <aside
           className={
             panel +
@@ -1150,6 +1124,7 @@ function Comic({
             </div>
           ) : drawer === 'settings' ? (
             <>
+              <BookCabinetButton book={book} />
               {!reference && <PreferenceConflicts group="books" fields={override.conflicts} book={book} />}
               <fieldset disabled={!reference && !override.enabled} className="space-y-3">
               <ComicSettings prefs={prefs} edit={edit} />

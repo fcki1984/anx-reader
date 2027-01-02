@@ -19,8 +19,8 @@ import type { CloudBook } from '../api/types';
 import { usePendingThoughts } from './usePendingThoughts';
 import { toFoliateAnnotations, useEpubAnnotations } from './useEpubAnnotations';
 import { ReferenceDialog } from './ReferenceDialog';
-import { ThoughtReference, type OpenReference } from './ThoughtReference';
-import { parseReference, notePassage, stagePassage, type NoteReference } from './noteReference';
+import type { OpenReference } from './ThoughtReference';
+import { notePassage, stagePassage, type NoteReference } from './noteReference';
 import { useAnxTheme } from '../theme/ThemeContext';
 import { useReaderRules } from './useReaderRules';
 import { useKnownBookFile } from './bookFile';
@@ -267,7 +267,7 @@ function ReferenceReader({
   const [toc, setToc] = useState<TocItem[]>([]);
   const client = useQueryClient();
   const [selection, setSelection] = useState<SelectionPayload>();
-  const [thought, setThought] = useState<SelectionPayload>();
+  const [thought, setThought] = useState<{ cfi: string; text: string; chapter?: string }>();
   const [share, setShare] = useState<string>();
   const [replacement, setReplacement] = useState<string>();
   const [selectedId, setSelectedId] = useState<string>();
@@ -399,8 +399,13 @@ function ReferenceReader({
             (ann.id ? n.noteKey === ann.id : n.cfi === (ann.value || ann.cfi) && (ann.value || n.isThought)),
         );
         if (!note) return;
-        setMarkPosition(pos);
-        setSelectedId(note.noteKey);
+        if (note.isThought) {
+          setSelectedId(undefined);
+          setThought({ cfi: note.cfi, text: note.content, chapter: note.chapter });
+        } else {
+          setMarkPosition(pos);
+          setSelectedId(note.noteKey);
+        }
         setSelection(undefined);
       },
       onSelectionCleared: () => setSelection(undefined),
@@ -640,15 +645,23 @@ function ReferenceReader({
         />
       )}
       {thought && (
-        <ReferenceDialog title="参考书想法" onClose={() => setThought(undefined)}>
+        <ReferenceDialog title="参考书想法" ownHeading onClose={() => setThought(undefined)}>
           <div className="h-[68dvh] min-h-0">
             <ThoughtThreadPanel
+              bookTitle={book.title}
               bookKey={book.bookKey}
               version={draftVersion(book)}
               fileSha256={fileSha256}
               anchorCfi={thought.cfi}
               anchorQuote={thought.text}
-              chapterTitle={location?.chapterTitle ?? ''}
+              chapterTitle={thought.chapter ?? location?.chapterTitle ?? ''}
+              onStage={() => {
+                stagePassage(notePassage(book, {
+                  cfi: thought.cfi, content: thought.text, chapter: thought.chapter ?? location?.chapterTitle ?? '',
+                }));
+                setThought(undefined);
+                setStaged(true);
+              }}
               notes={notes}
               onClose={() => setThought(undefined)}
               onJumpToCfi={(cfi) => {
@@ -668,28 +681,14 @@ function ReferenceReader({
             <X size={18} />
           </button>
           <blockquote className="max-h-[28dvh] overflow-auto py-2">{selected.content}</blockquote>
-          {selected?.isThought &&
-            notes
-              .filter((n) => n.isThought && n.cfi === selected.cfi && !n.isDeleted)
-              .map((n) => {
-                const source = parseReference(n.referenceJson);
-                return (
-                  <div key={n.noteKey} className="whitespace-pre-wrap p-2">
-                    {n.readerNote}
-                    {source && <ThoughtReference passage={source} onOpen={onOpenReference} />}
-                  </div>
-                );
-              })}
-          {!selected?.isThought && (
-            <div className="flex flex-wrap items-center justify-center">
-              <span className="mr-2">{markType === 'highlight' ? '高亮' : '划线'}</span>
-              <MarkSwatches
-                label={markType === 'highlight' ? '参考高亮' : '参考划线'}
-                color={markColor}
-                onPick={mark}
-              />
-            </div>
-          )}
+          <div className="flex flex-wrap items-center justify-center">
+            <span className="mr-2">{markType === 'highlight' ? '高亮' : '划线'}</span>
+            <MarkSwatches
+              label={markType === 'highlight' ? '参考高亮' : '参考划线'}
+              color={markColor}
+              onPick={mark}
+            />
+          </div>
           <div className="mt-2 flex justify-between">
             <button
               type="button"
@@ -702,11 +701,9 @@ function ReferenceReader({
             >
               暂存为出处
             </button>
-            {selected && !selected.isThought && (
-              <button type="button" className="p-2" onClick={() => void mark()}>
-                移除标注{selected.readerNote?.trim() ? '，保留手记为想法' : ''}
-              </button>
-            )}
+            <button type="button" className="p-2" onClick={() => void mark()}>
+              移除标注{selected.readerNote?.trim() ? '，保留手记为想法' : ''}
+            </button>
           </div>
         </div>
       )}
