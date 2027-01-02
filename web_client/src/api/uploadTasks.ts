@@ -8,10 +8,32 @@ import {
   uploadFile,
 } from './client';
 import { cloudAvailable, connectionEpoch } from './cloudConnection';
+import { maxParallelParts, UploadScheduler } from './uploadScheduler';
 
+// Existing tasks and native clients use 8 MiB when no size was recorded.
 export const chunkSize = 8 * 1024 ** 2;
-export const chunkThreshold = 4 * chunkSize;
-export const concurrency = 3;
+export const chunkThreshold = 1_000_000;
+const MiB = 1024 ** 2;
+const legacyThreshold = 4 * chunkSize;
+const controlSlots = 3;
+let transfers = new UploadScheduler();
+
+export function partSizeFor(size: number) {
+  if (size < chunkThreshold) return chunkSize;
+  if (size <= 8_000_000) {
+    // Balance the tail too. An 8 MB book should have four useful requests.
+    return Math.ceil(size / Math.max(2, Math.ceil(size / 2_000_000)));
+  }
+  if (size < 16 * MiB) return 2 * MiB;
+  if (size < 32 * MiB) return 4 * MiB;
+  return size < 512 * MiB ? chunkSize : 16 * MiB;
+}
+
+export function shouldChunk(size: number) {
+  // Preserve direct uploads previously available on plain LAN HTTP where
+  // browsers cannot verify hashes. Never downgrade a pending cloud task.
+  return size >= (globalThis.crypto?.subtle ? chunkThreshold : legacyThreshold);
+}
 
 type Target =
   | { purpose: 'import'; groupKey?: string; groupCreatedAt?: string; cabinetPath?: string; repairKey?: string }
@@ -21,6 +43,7 @@ export type UploadRecord = {
   target: Target;
   fileName: string;
   sizeBytes: number;
+  chunkSize?: number;
   folder?: string;
   contentKey?: string;
   state?: 'uploading' | 'processing' | 'blocked' | 'preview';
@@ -55,6 +78,7 @@ let session = new AbortController();
 export function stopUploads() {
   session.abort();
   session = new AbortController();
+  transfers = new UploadScheduler();
 }
 
 if (typeof window !== 'undefined') window.addEventListener('anx:cloud-paused', stopUploads);
@@ -63,13 +87,13 @@ export function uploadScope() {
   return libraryStorageKey('upload.' + (currentDeviceId() ?? '') + '.' + connectionEpoch()) + ':';
 }
 
-// Use the same three slots for shelf imports, repairs and previews. Queue
-// individual requests instead of holding a slot while waiting to poll or retry.
+// Bound hashing and short control requests separately so a long part cannot
+// block a status check, another file's preparation or cancellation.
 let busy = 0;
 const waiting: (() => void)[] = [];
 export async function uploadSlot<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
   signal.throwIfAborted();
-  if (busy === concurrency) {
+  if (busy === controlSlots) {
     await new Promise<void>((resolve, reject) => {
       const wake = () => {
         signal.removeEventListener('abort', abort);
@@ -119,6 +143,12 @@ function interrupted(error: unknown) {
         (error instanceof DOMException && error.name === 'TimeoutError');
 }
 
+export function uploadIdentityChanged(error: unknown) {
+  return error instanceof ApiError &&
+    ((error.status === 401 && error.code === 'unauthorized') ||
+      ['device_changed', 'library_changed'].includes(error.code));
+}
+
 function taskLock(id: string) {
   return uploadScope() + id;
 }
@@ -164,6 +194,8 @@ export async function availableUploads() {
         !['import', 'edition'].includes(record.target?.purpose) ||
         !Number.isSafeInteger(record.sizeBytes) ||
         record.sizeBytes <= 0 ||
+        (record.chunkSize !== undefined &&
+          (!Number.isSafeInteger(record.chunkSize) || record.chunkSize < 500_000 || record.chunkSize > 16 * MiB)) ||
         typeof record.fileName !== 'string' ||
         !Number.isSafeInteger(record.receivedBytes) ||
         record.receivedBytes! < 0 ||
@@ -194,6 +226,8 @@ function mismatch() {
 
 export class UploadTask {
   readonly record: UploadRecord;
+  private readonly partSize: number;
+  private readonly transfers = transfers;
   private readonly scope = uploadScope();
   private readonly session = session.signal;
   private readonly device = currentDeviceId();
@@ -220,7 +254,8 @@ export class UploadTask {
     const id =
       resume?.id ??
       Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
-    this.record = { ...resume, id, fileName: file.name, sizeBytes: file.size, target, folder };
+    this.partSize = resume ? resume.chunkSize ?? chunkSize : shouldChunk(file.size) ? partSizeFor(file.size) : chunkSize;
+    this.record = { ...resume, id, fileName: file.name, sizeBytes: file.size, target, folder, chunkSize: this.partSize };
     this.headers = this.device ? { 'X-Anx-Device': this.device } : {};
     this.restored = this.started = !!resume;
     if (target.purpose === 'import') this.repairKey = target.repairKey;
@@ -276,7 +311,7 @@ export class UploadTask {
       value.purpose !== target.purpose ||
       value.fileName !== fileName ||
       value.sizeBytes !== sizeBytes ||
-      value.chunkSize !== chunkSize ||
+      value.chunkSize !== this.partSize ||
       !Array.isArray(value.received) ||
       !['uploading', 'processing', 'completed', 'preview', 'failed'].includes(value.state)
     ) {
@@ -340,7 +375,10 @@ export class UploadTask {
     this.started = true;
     const { fileName, sizeBytes, target } = this.record;
     try {
-      const receipt = await this.request(signal, 'PUT', '', { ...target, fileName, sizeBytes });
+      const receipt = await this.request(signal, 'PUT', '', {
+        ...target, fileName, sizeBytes,
+        ...(this.partSize !== chunkSize && { chunkSize: this.partSize }),
+      });
       this.restored = true;
       return receipt;
     } catch (e) {
@@ -369,7 +407,7 @@ export class UploadTask {
   // holds the original ID. Lock the ordered part hashes before creating a
   // server task. Reuse them for PUT and resume, never buffer the whole file.
   private async claimContents(file: File, signal: AbortSignal, checked: (bytes: number) => void) {
-    if (this.contentLock?.file === file) return;
+    if (this.contentLock?.file === file && this.known.size === Math.ceil(file.size / this.partSize)) return;
     const { target } = this.record;
     const destination =
       target.purpose === 'edition'
@@ -378,9 +416,9 @@ export class UploadTask {
           ? ['repair', target.repairKey]
           : ['import', target.groupKey, target.groupCreatedAt, ...(target.cabinetPath ? [target.cabinetPath] : [])];
     const hashes = [];
-    for (let start = 0; start < file.size; start += chunkSize) {
-      const part = file.slice(start, start + chunkSize);
-      hashes.push(await uploadSlot(signal, () => this.partHash(start / chunkSize, part, signal)));
+    for (let start = 0; start < file.size; start += this.partSize) {
+      const part = file.slice(start, start + this.partSize);
+      hashes.push(await uploadSlot(signal, () => this.partHash(start / this.partSize, part, signal)));
       this.assertCurrent(signal);
       checked(start + part.size);
     }
@@ -407,11 +445,23 @@ export class UploadTask {
     this.contentLock = { key, file, unlock: unlock ?? (() => {}) };
   }
 
-  private async put(index: number, part: Blob, signal: AbortSignal, progress: (n: number) => void) {
+  private transfer<T>(signal: AbortSignal, operation: (report: (loaded: number) => void) => Promise<T>) {
+    return this.transfers.send(this, signal, async (report) => {
+      try {
+        this.assertCurrent(signal);
+        return await operation(report);
+      } catch (error) {
+        if (uploadIdentityChanged(error)) this.transfers.rejectWaiting(error);
+        throw error;
+      }
+    });
+  }
+
+  private async put(index: number, file: File, signal: AbortSignal, progress: (n: number) => void) {
     let receipt: Receipt;
     try {
-      receipt = await uploadSlot(signal, async () => {
-        this.assertCurrent(signal);
+      receipt = await this.transfer(signal, async (report) => {
+        const part = file.slice(index * this.partSize, (index + 1) * this.partSize);
         const hash = await this.partHash(index, part, signal);
         this.assertCurrent(signal);
         return this.checked(
@@ -423,7 +473,10 @@ export class UploadTask {
               'X-Anx-Chunk-Sha256': hash,
               'Content-Type': 'application/octet-stream',
             },
-            (p) => progress(p.loaded),
+            (p) => {
+              report(p.loaded);
+              progress(p.loaded);
+            },
             signal,
             'PUT',
           ),
@@ -529,14 +582,14 @@ export class UploadTask {
     }
     this.started = true;
     try {
-      const response = await uploadSlot(signal, () => {
-        this.assertCurrent(signal);
+      const response = await this.transfer(signal, (report) => {
         return api.importBookFile(
           file,
           target.groupKey,
           target.repairKey,
           (p) => {
             if (signal.aborted) return;
+            report(p.loaded);
             update({
               phase: p.complete ? 'processing' : 'uploading',
               received: 0,
@@ -571,8 +624,7 @@ export class UploadTask {
     this.assertCurrent(signal);
     if (this.source !== file) this.known.clear();
     this.source = file;
-    const count = Math.ceil(file.size / chunkSize);
-    const slice = (index: number) => file.slice(index * chunkSize, (index + 1) * chunkSize);
+    const count = Math.ceil(file.size / this.partSize);
     const progress: Transfer = { phase: 'checking', sent: 0, received: 0, transferred: 0 };
     update({ ...progress });
     try {
@@ -587,7 +639,7 @@ export class UploadTask {
       // bytes. A new selection may have the same name, length and timestamps.
       for (const { index, sha256 } of receipt.received) {
         if (!Number.isInteger(index) || index < 0 || index >= count || verified.has(index)) throw mismatch();
-        const part = slice(index);
+        const part = file.slice(index * this.partSize, (index + 1) * this.partSize);
         if ((await uploadSlot(signal, () => this.partHash(index, part, signal))) !== sha256) throw mismatch();
         verified.add(index);
         progress.received += part.size;
@@ -606,7 +658,7 @@ export class UploadTask {
           while (next < count) {
             const index = next++;
             if (verified.has(index)) continue;
-            const part = slice(index);
+            const length = Math.min(file.size - index * this.partSize, this.partSize);
             let sent = 0;
             const advance = (n: number) => {
               if (signal.aborted || n <= sent) return;
@@ -615,14 +667,14 @@ export class UploadTask {
               sent = n;
               update({ ...progress });
             };
-            await this.put(index, part, signal, advance);
+            await this.put(index, file, signal, advance);
             this.assertCurrent(signal);
-            advance(part.size);
-            progress.received += part.size;
+            advance(length);
+            progress.received += length;
             update({ ...progress });
           }
         };
-        await Promise.all(Array.from({ length: Math.min(count, concurrency) }, worker));
+        await Promise.all(Array.from({ length: Math.min(count - verified.size, maxParallelParts) }, worker));
       } else if ((receipt.state !== 'failed' || receipt.retryable) && verified.size !== count)
         throw mismatch();
       this.assertCurrent(signal);

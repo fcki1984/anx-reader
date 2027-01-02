@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError, checkUploadSize } from '../api/client';
 import { availableUploads, UploadTask, type Transfer, type UploadRecord } from '../api/uploadTasks';
+import { fileAmount, uploadEstimate } from '../api/shelfImports';
+import { TransferRate } from '../api/uploadScheduler';
 import type { CloudBook } from '../api/types';
 import { shelfAccept, shelfPercent } from '../utils/shelf';
 import { pill, primary, ShelfDialog, shelfError } from './ShelfDialogs';
@@ -34,6 +36,7 @@ export function BookEdition({
   const client = useQueryClient();
   const task = useRef<UploadTask | undefined>(undefined);
   const [transfer, setTransfer] = useState<Transfer>();
+  const [speed, setSpeed] = useState(0);
   const [paused, setPaused] = useState(false);
   const [pending, setPending] = useState<UploadRecord[]>([]);
   const [confirming, setConfirming] = useState(false);
@@ -94,6 +97,8 @@ export function BookEdition({
     setProgress(false);
     setNotes(false);
     setBusy(true);
+    setTransfer(undefined);
+    setSpeed(0);
     setPaused(false);
     setConfirming(false);
     setError('');
@@ -130,7 +135,16 @@ export function BookEdition({
           saved,
         );
       }
-      const result = await task.current.send(selected, controller.signal, setTransfer);
+      const rate = new TransferRate();
+      let transferred = 0;
+      const result = await task.current.send(selected, controller.signal, (progress) => {
+        if (controller.signal.aborted) return;
+        if (progress.phase === 'uploading') {
+          setSpeed(rate.update(progress.transferred - transferred) / 1_000_000);
+          transferred = progress.transferred;
+        }
+        setTransfer(progress);
+      });
       if (!active.current || controller.signal.aborted) return;
       if (result.state === 'completed') {
         task.current = undefined;
@@ -212,7 +226,8 @@ export function BookEdition({
           )}
           <progress
             aria-label="新版上传进度"
-            value={transfer.received}
+            value={paused ? transfer.received : transfer.sent}
+            aria-valuetext={'已发送 ' + fileAmount(transfer.sent) + '，已接收 ' + fileAmount(transfer.received)}
             max={file.size}
             className="min-w-0 flex-1 accent-[var(--anx-primary)]"
           />
@@ -236,6 +251,13 @@ export function BookEdition({
           <button className={pill} onClick={close}>
             取消
           </button>
+          {transfer.phase === 'uploading' && !paused && (
+            <span className="w-full text-xs">
+              {transfer.sent === file.size && transfer.received < file.size
+                ? '已发送，等待云端接收确认'
+                : uploadEstimate(file.size - transfer.sent, speed)}
+            </span>
+          )}
         </div>
       )}
       <fieldset disabled={busy} className="min-w-0 space-y-3 [overflow-wrap:anywhere]">

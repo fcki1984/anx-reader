@@ -2,7 +2,7 @@ import { useRef, useState, useSyncExternalStore } from 'react';
 import { Upload, X } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { CloudBook } from '../api/types';
-import { canPause, fileAmount, inProgress, shelfImports, type ImportRow } from '../api/shelfImports';
+import { canPause, fileAmount, inProgress, shelfImports, uploadEstimate, type ImportRow } from '../api/shelfImports';
 import { root, shelfAccept, shelfViews, type ShelfView } from '../utils/shelf';
 import { finishImportReport, useImportReport } from './ImportReport';
 import { pill, primary, shelfError } from './ShelfDialogs';
@@ -18,6 +18,7 @@ function stateOf(row: ImportRow) {
     case 'paused':
       return '已暂停';
     case 'uploading':
+      if (row.sent === row.size && row.received < row.size) return '已发送，等待云端接收确认';
       return fileAmount(row.sent) + ' / ' + fileAmount(row.size);
     case 'imported':
       return '已入库';
@@ -76,6 +77,8 @@ export function useShelfImport(
   const total = current.reduce((sum, row) => sum + row.size, 0);
   const received = current.reduce((sum, row) => sum + row.received, 0);
   const sent = current.reduce((sum, row) => sum + row.sent, 0);
+  const remaining = transmitting.reduce((sum, row) => sum + row.size - row.sent, 0);
+  const awaitingReceipt = remaining === 0 && transmitting.some((row) => row.received < row.size);
   const ready = current.filter((row) => row.phase === 'imported' || row.phase === 'repaired').length;
   const percent = total ? Math.floor((100 * sent) / total) : 0;
   const destinations = new Set(current.map((row) => shelfViews[row.view] + ' · ' + row.folder));
@@ -128,7 +131,7 @@ export function useShelfImport(
   const panel = (
     <>
       {!globalThis.crypto?.subtle && (
-        <p className="mb-2 text-sm">导入或补齐 32 MiB 及以上的文件需要校验分块，请使用 HTTPS 或本机地址。</p>
+        <p className="mb-2 text-sm">使用 HTTPS 或本机地址可并发分块上传。当前连接只能整本上传小于 32 MiB 的文件。</p>
       )}
       {!!active.length && (
         <section
@@ -140,7 +143,9 @@ export function useShelfImport(
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <strong role="status">
-              {transmitting.length
+              {awaitingReceipt
+                ? '已发送，等待云端接收确认'
+                : transmitting.length
                 ? '正在上传 ' + (transmitting.length - queued) + ' 本'
                 : processing.length
                   ? '正在整理 ' + processing.length + ' 本'
@@ -148,7 +153,7 @@ export function useShelfImport(
               {queued > 0 && ' · 等待 ' + queued + ' 本'}
             </strong>
             <span className="font-medium text-[var(--anx-primary)]">
-              {speed > 0 && speed.toFixed(2) + ' MB/s · '}
+              {speed > 0 && remaining > 0 && uploadEstimate(remaining, speed) + ' · '}
               {percent}%
             </span>
           </div>
@@ -237,7 +242,7 @@ export function useShelfImport(
             )}
           </div>
           <p className="text-xs opacity-75">
-            切换页面后可回书架查看。大文件的已收分块在云端保留 24 小时，换浏览器后需重新选择原文件。
+            切换页面后可回书架查看。已收分块在云端保留 24 小时，换浏览器后需重新选择原文件。
             {!!processing.length && '已发送的文件将继续整理。'}
           </p>
         </section>

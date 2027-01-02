@@ -57,12 +57,22 @@ void addLibraryTools(Map<String, ReaderTool> tools,
   if (grants.contains('bookshelf_lookup')) {
     add(
         'bookshelf_lookup',
-        'List active books, most recently read first. Optional filters are query (title or author substring), exact groupKey and format. For folders including empty ones, set foldersOnly=true, omit groupKey and use query for a name substring. An attached book fixes the folder shelf, otherwise format can select it. Use exact bookKey values to distinguish editions.',
+        'List active books, most recently read first. Filter by title or author substring (query), exact bookKey, groupKey, format, shelf, cabinetId, or withoutCabinet=true. '
+            'Use cabinetsOnly=true to list cabinets with their folders, including empty ones, and active book counts. To find books in a cabinet folder, pass both its cabinetId and seriesId. '
+            'A book may be in multiple cabinets ([] means none). Each membership may have a folder (seriesId and seriesName). Its ordinary shelf folder is independent (groupKey, group:root means no folder). '
+            'Use foldersOnly=true to list ordinary shelf folders. For either directory mode use only query (cabinet or ordinary folder name substring), shelf or format, and pagination. An attached book fixes the directory shelf. '
+            'Use exact keys and IDs to distinguish editions, cabinets and same-named folders.',
         {
           'query': _string,
+          'bookKey': _string,
           'groupKey': _string,
           'format': _string,
+          'shelf': {'type': 'string', 'enum': FolderOrder.shelves},
           'foldersOnly': {'type': 'boolean'},
+          'cabinetsOnly': {'type': 'boolean'},
+          'cabinetId': _string,
+          'seriesId': _string,
+          'withoutCabinet': {'type': 'boolean'},
           ..._page
         },
         library.shelf);
@@ -324,18 +334,93 @@ class _Library {
   final String? bookKey, sha, currentCfi;
   CloudDatabase get db => fts.db;
 
+  // The SQL equivalent of FolderOrder.shelfOf for filtered and counted rows.
+  static const _bookShelf =
+      "CASE WHEN lower(b.format)='cbz' THEN 'comic' ELSE 'book' END";
+
+  static const _placedBook =
+      'books b ON b.book_key=p.book_key AND b.is_deleted=0 AND c.shelf=$_bookShelf';
+  static const _placements = '''
+    FROM shelf_places p JOIN shelf_cabinets c ON c.id=p.cabinet_id
+    JOIN $_placedBook
+  ''';
+
+  Json _cabinetPage(Json args, String? shelf, String query) {
+    final rows = db.db.select('''
+      SELECT c.id AS cabinetId,c.name,c.shelf,COUNT(b.book_key) AS bookCount
+      FROM shelf_cabinets c
+      LEFT JOIN shelf_places p ON p.cabinet_id=c.id
+      LEFT JOIN $_placedBook
+      WHERE (? IS NULL OR c.shelf=?)
+      GROUP BY c.id ORDER BY c.name,c.shelf,c.id
+    ''', [shelf, shelf]);
+    final page = _pageOf([
+      for (final row in rows)
+        if ((row['name'] as String).toLowerCase().contains(query))
+          Map<String, dynamic>.from(row)
+    ], args, 'cabinets');
+
+    // Pagination counts cabinets. Return every folder under a displayed
+    // cabinet, including folders whose only books are in the trash.
+    final folders = <String, List<Json>>{};
+    for (final Json cabinet in page['cabinets']) {
+      cabinet['folders'] = folders[cabinet['cabinetId']] = <Json>[];
+    }
+    if (folders.isEmpty) return page;
+    final children = db.db.select('''
+      SELECT s.cabinet_id,s.id AS seriesId,s.name,COUNT(b.book_key) AS bookCount
+      FROM shelf_series s JOIN shelf_cabinets c ON c.id=s.cabinet_id
+      LEFT JOIN shelf_places p ON p.cabinet_id=s.cabinet_id AND p.series_id=s.id
+      LEFT JOIN $_placedBook
+      WHERE s.cabinet_id IN (SELECT value FROM json_each(?))
+      GROUP BY s.id ORDER BY s.rowid
+    ''', [jsonEncode(folders.keys.toList())]);
+    for (final row in children) {
+      folders[row['cabinet_id']]!.add({
+        'seriesId': row['seriesId'],
+        'name': row['name'],
+        'bookCount': row['bookCount'],
+      });
+    }
+    return page;
+  }
+
   Future<Json> shelf(Json args) async {
-    if (args['foldersOnly'] == true) {
-      if (args.containsKey('groupKey')) {
+    final folders = args['foldersOnly'] == true;
+    final cabinets = args['cabinetsOnly'] == true;
+    final unfiled = args['withoutCabinet'] == true;
+    final cabinetId = args['cabinetId'] as String?;
+    final seriesId = args['seriesId'] as String?;
+    final requestedShelf = args['shelf'] as String?;
+    if (folders || cabinets) {
+      if (folders && cabinets ||
+          unfiled ||
+          cabinetId != null ||
+          seriesId != null ||
+          args.containsKey('bookKey') ||
+          args.containsKey('groupKey')) {
         throw const ToolInputError(
-            'Omit groupKey when listing folders or omit foldersOnly to list books in a group.');
+            'Choose foldersOnly or cabinetsOnly with only query, shelf or format, and pagination. Omit both flags to find books.');
       }
-      final format = (bookKey == null ? null : db.getBook(bookKey!)?.format) ??
-          args['format'] as String?;
+      var format = args['format'] as String?;
+      if (bookKey != null) {
+        final attached = db.db.select(
+            'SELECT format FROM books WHERE book_key=? AND is_deleted=0',
+            [bookKey]).firstOrNull;
+        if (attached == null) {
+          throw const ToolInputError('The attached book is no longer active.');
+        }
+        format = attached['format'] as String;
+      }
       final shelf = format == null
-          ? null
+          ? requestedShelf
           : (format == 'comic' ? 'comic' : FolderOrder.shelfOf(format));
+      if (requestedShelf != null && shelf != requestedShelf) {
+        throw const ToolInputError(
+            'Choose the shelf of the attached book or specified format.');
+      }
       final q = (args['query'] as String? ?? '').toLowerCase();
+      if (cabinets) return _cabinetPage(args, shelf, q);
       return _pageOf([
         for (final group in db.listGroups())
           if (group.groupKey != 'group:root' &&
@@ -357,18 +442,55 @@ class _Library {
           '(instr(lower(b.title),lower(?))>0 OR instr(lower(b.author),lower(?))>0)');
       params.addAll([q, q]);
     }
-    for (final entry in {'groupKey': 'group_key', 'format': 'format'}.entries) {
+    for (final entry in {
+      'bookKey': 'book_key',
+      'groupKey': 'group_key',
+      'format': 'format'
+    }.entries) {
       if (args.containsKey(entry.key)) {
         filter.add('b.${entry.value}=?');
         params.add(args[entry.key]);
       }
+    }
+    var shelf = requestedShelf;
+    if (seriesId != null && cabinetId == null) {
+      throw const ToolInputError(
+          'To look up a cabinet folder, pass both cabinetId and seriesId.');
+    }
+    if (cabinetId != null) {
+      if (unfiled) {
+        throw const ToolInputError(
+            'Use either cabinetId or withoutCabinet=true.');
+      }
+      final cabinet = db.db.select('''
+        SELECT c.shelf FROM shelf_cabinets c
+        LEFT JOIN shelf_series s ON s.cabinet_id=c.id AND s.id=?
+        WHERE c.id=? AND (? IS NULL OR s.id IS NOT NULL)
+      ''', [seriesId, cabinetId, seriesId]).firstOrNull;
+      if (cabinet == null ||
+          requestedShelf != null && cabinet['shelf'] != requestedShelf) {
+        throw const ToolInputError(
+            'Use cabinetsOnly=true to find the cabinetId on the intended shelf and select a seriesId from that cabinet’s folders.');
+      }
+      shelf = cabinet['shelf'] as String;
+      filter.add('''b.book_key IN (
+        SELECT book_key FROM shelf_places WHERE cabinet_id=?
+        ${seriesId == null ? '' : 'AND series_id=?'}
+      )''');
+      params.addAll([cabinetId, if (seriesId != null) seriesId]);
+    } else if (unfiled) {
+      filter.add('b.book_key NOT IN (SELECT p.book_key $_placements)');
+    }
+    if (shelf != null) {
+      filter.add('$_bookShelf=?');
+      params.add(shelf);
     }
     final start = args['offset'] as int? ?? 0,
         limit = args['limit'] as int? ?? 20;
     final rows = db.db.select('''
       SELECT b.book_key AS bookKey,b.title,b.author,b.format,b.rating,b.reading_percentage AS progress,
         b.group_key AS groupKey,g.name AS groupName,b.progress_update_time_iso AS updatedAt,
-        b.description,COUNT(*) OVER() AS total
+        b.description,$_bookShelf AS shelf,COUNT(*) OVER() AS total
       FROM books b LEFT JOIN groups g ON g.group_key=b.group_key AND g.is_deleted=0
       WHERE ${filter.join(' AND ')}
       ORDER BY b.progress_update_time_iso DESC,b.book_key LIMIT ? OFFSET ?
@@ -382,9 +504,36 @@ class _Library {
                     'SELECT COUNT(*) AS n FROM books b WHERE ${filter.join(' AND ')}',
                     params)
                 .single['n'];
+    // Page books before expanding their many-to-many placements. Trashed
+    // books keep their links for undo but never occur in this page.
+    final memberships = <String, List<Json>>{
+      for (final row in rows) row['bookKey'] as String: []
+    };
+    if (memberships.isNotEmpty && !unfiled) {
+      final places = db.db.select('''
+        SELECT p.book_key,c.id AS cabinetId,c.name,s.id AS seriesId,s.name AS seriesName
+        $_placements
+        LEFT JOIN shelf_series s ON s.cabinet_id=p.cabinet_id AND s.id=p.series_id
+        WHERE p.book_key IN (SELECT value FROM json_each(?))
+        ORDER BY c.name,c.id
+      ''', [jsonEncode(memberships.keys.toList())]);
+      for (final place in places) {
+        memberships[place['book_key']]!.add({
+          'cabinetId': place['cabinetId'],
+          'name': place['name'],
+          if (place['seriesId'] != null) ...{
+            'seriesId': place['seriesId'],
+            'seriesName': place['seriesName'],
+          }
+        });
+      }
+    }
     return {
       'results': [
-        for (final row in rows) Map<String, dynamic>.from(row)..remove('total')
+        for (final row in rows)
+          Map<String, dynamic>.from(row)
+            ..remove('total')
+            ..['cabinets'] = memberships[row['bookKey']]
       ],
       ..._pageInfo(start, rows.length, total),
     };

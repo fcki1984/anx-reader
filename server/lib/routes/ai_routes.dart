@@ -6,6 +6,7 @@ import '../services/note_lookup.dart';
 import '../services/search_permissions.dart';
 import '../services/turn_assistance.dart';
 import '../services/reading_proposals.dart';
+import '../services/shelf_cabinets.dart';
 import '../services/reading_visualization.dart';
 import '../services/library_tools.dart';
 import '../storage/book_outline.dart' show readerOutline;
@@ -929,6 +930,7 @@ class AiAndServicesRoutes {
       final id = body['proposalId'] as String;
       final memoryRevisions = <String, String>{};
       String? memoryTarget;
+      int? cabinetRevision;
       final state = body['state'];
       final bookKey = body['bookKey'] as String?;
       if (state != 'applied' && state != 'cancelled')
@@ -968,11 +970,15 @@ class AiAndServicesRoutes {
               case {'tool': 'manage_chats', 'args': {'id': String target}}) {
             if (isReplying(target.trim())) return null;
           }
+          final cabinets = proposal['tool'] == 'bookshelf_organize' ? ShelfCabinets(db) : null;
+          final before = cabinets?.revision;
           applyReadingProposal(db, proposal,
               deviceId: principal.deviceId,
               sessionId: sid,
               session: session,
               bookKey: bookKey);
+          final after = cabinets?.revision;
+          if (before != after) cabinetRevision = after;
           if (proposal['tool'] == 'personal_memory') {
             memoryTarget = proposal['memoryId'] as String?;
             final originals = proposal['originals']?['items'];
@@ -992,6 +998,7 @@ class AiAndServicesRoutes {
       if (seq == null) {
         return jsonError(409, 'proposal_busy', '相关会话正在生成回复，请等回复结束后刷新再试。');
       }
+      if (cabinetRevision != null) eventBus.publishCabinets(cabinetRevision!);
       eventBus.publish(CloudSyncEvent(
           seq: seq,
           sourceDevice: principal.deviceId,

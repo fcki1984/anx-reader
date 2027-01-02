@@ -140,6 +140,7 @@ class _ToolStep {
     'tags',
     'books',
     'folders',
+    'cabinets',
     'assignments',
     'notes',
     'passages',
@@ -159,6 +160,24 @@ class _ToolStep {
           'tags': [
             for (final tag in tags)
               if (assistantProgress(tag) case final entry?) entry['text'],
+          ],
+      };
+
+  // Keep the readable shelf structure in long conversations. A later write
+  // still needs a fresh lookup for exact edition and cabinet identifiers.
+  static Json _cabinet(Map row) => {
+        for (final key in ['name', 'shelf', 'seriesName'])
+          if (assistantProgress(row[key]) case final entry?) key: entry['text'],
+        if (row['bookCount'] case final int count) 'bookCount': count,
+        if (row['folders'] case final List folders)
+          'folders': [
+            for (final folder in folders.whereType<Map>())
+              {
+                if (assistantProgress(folder['name']) case final item?)
+                  'name': item['text'],
+                if (folder['bookCount'] case final int count)
+                  'bookCount': count,
+              }
           ],
       };
 
@@ -274,7 +293,18 @@ class _ToolStep {
         if (result[key] is! List) continue;
         final fields = [
           for (final row in (result[key] as List).whereType<Map>())
-            _fields(row),
+            if (name == 'bookshelf_lookup' && key == 'cabinets')
+              _cabinet(row)
+            else
+              {
+                ..._fields(row),
+                if (name == 'bookshelf_lookup' && row['cabinets'] is List)
+                  'cabinets': [
+                    for (final item
+                        in (row['cabinets'] as List).whereType<Map>())
+                      _cabinet(item),
+                  ],
+              },
         ]..removeWhere((item) => item.isEmpty);
         if (fields.isNotEmpty) {
           fact.remove('details');

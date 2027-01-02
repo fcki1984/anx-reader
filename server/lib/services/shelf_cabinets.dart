@@ -11,6 +11,7 @@ class ShelfCabinets {
   ShelfCabinets(this.db);
 
   final CloudDatabase db;
+  static const reservedNames = {'全部', '未分柜'};
   static const _versionKey = 'shelf_cabinets_revision';
   int get revision => int.tryParse(db.getMeta(_versionKey)) ?? 0;
 

@@ -6,6 +6,7 @@ import 'package:anx_cloud_server/services/conversation_codec.dart';
 import 'package:anx_cloud_server/services/model_transport.dart';
 import 'package:anx_cloud_server/services/reading_proposals.dart';
 import 'package:anx_cloud_server/services/search_permissions.dart';
+import 'package:anx_cloud_server/services/shelf_cabinets.dart';
 import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:http/http.dart' as http;
 import 'package:shelf/shelf_io.dart' as io;
@@ -266,6 +267,49 @@ void main() {
         'epub' => epubKey,
         _ => null,
       };
+
+  test(
+      'mixed cabinet and folder batch requires a live grant and one confirmation',
+      () async {
+    const tool = 'bookshelf_organize';
+    final args = {
+      'atomic': true,
+      'changes': [
+        {'action': 'createFolder', 'name': '普通合集'},
+        {'action': 'createCabinet', 'name': '资料柜'},
+        {'action': 'addToCabinet', 'name': '资料柜', 'bookKey': epubKey}
+      ]
+    };
+    final cabinets = ShelfCabinets(app.db);
+    final revision = cabinets.revision;
+    final cancelled = await prepare(tool, 'cancel', args);
+    expect((await mark(cancelled, 'cancelled')).statusCode, 200);
+    final revoked = await prepare(tool, 'revoke', args);
+    app.db.db.execute(
+        'UPDATE web_state SET state_value=?,revision=revision+1 WHERE state_key=?',
+        [
+          jsonEncode({tool: false}),
+          'chat-tools-v1.${revoked['sessionId']}'
+        ]);
+    expect((await mark(revoked, 'applied')).statusCode, 409);
+    final active = await prepare(tool, 'confirm', args);
+    expect(cabinets.revision, revision);
+    expect(app.db.db.select('SELECT * FROM shelf_cabinets'), isEmpty);
+    expect(app.db.listGroups().where((g) => g.name == '普通合集'), isEmpty);
+    final response = await mark(active, 'applied');
+    expect(response.statusCode, 200, reason: response.body);
+    expect(cabinets.revision, revision + 1);
+    expect(
+        app.db.db
+            .select('SELECT book_key FROM shelf_places')
+            .single['book_key'],
+        epubKey);
+    expect(app.db.listGroups().where((g) => g.name == '普通合集'), hasLength(1));
+    final again = await mark(active, 'applied',
+        revision: jsonDecode(response.body)['seq']);
+    expect(again.statusCode, 409);
+    expect(cabinets.revision, revision + 1);
+  });
 
   for (final entry in cases.entries) {
     final tool = entry.key;

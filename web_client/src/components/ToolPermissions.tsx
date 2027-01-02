@@ -17,7 +17,7 @@ export type Grant = [string, string, Scope?, string?];
 export const lookupTools: Grant[] = [
   ['calculator', '计算器', undefined, '计算四则运算、括号和乘方。'],
   ['current_time', '当前时间', undefined, '提供本机日期、时间和时区偏移。'],
-  ['bookshelf_lookup', '查看书架', undefined, '按书名、作者或文件夹找书，列出空文件夹。'],
+  ['bookshelf_lookup', '查看书架', undefined, '按书名、作者、文件夹或书柜找书，查看柜内文件夹、空柜和未分柜的书。'],
   ['reading_history', '阅读历史', undefined, '按书和日期查询，也可统计全库阅读情况。'],
   ['tags_list', '标签列表', undefined, '列出标签字典。'],
   ['books_tags_list', '书籍的标签', undefined, '按书籍标识查询已分配的标签。'],
@@ -43,7 +43,7 @@ export const lookupTools: Grant[] = [
 ];
 export const proposalTools: Grant[] = [
   ['manage_chats', '整理对话', undefined, '改标题、标签或归档，不改消息内容。'],
-  ['bookshelf_organize', '整理书架'],
+  ['bookshelf_organize', '整理书架', undefined, '新建书柜和柜内文件夹，把书放进一个或多个书柜。也能单独整理普通文件夹。确认后生效。'],
   ['apply_book_tags', '调整标签'],
   ['create_book_note', '写笔记', undefined, '根据提供的书摘拟写笔记。'],
   ['companion_catalog', '编辑自定义角色或技能', undefined, '可提议新建、修改或删除，内置项目只读。'],

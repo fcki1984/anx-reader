@@ -1157,6 +1157,60 @@ void main() {
   });
 
   test(
+      'shelf handoff keeps cabinet names, series and empty memberships without write IDs',
+      () async {
+    final flow = _Flow('openai');
+    await flow.run(
+      turns: 3,
+      tool: 'bookshelf_lookup',
+      result: (_) => {
+        'cabinets': [
+          {
+            'cabinetId': 'PRIVATE-c1',
+            'name': '收藏',
+            'shelf': 'comic',
+            'folders': [
+              {'seriesId': 'PRIVATE-empty', 'name': '待整理', 'bookCount': 0}
+            ],
+            'bookCount': 0
+          },
+        ],
+        'results': [
+          {
+            'bookKey': 'PRIVATE-md5',
+            'title': '图鉴',
+            'groupName': '工具书',
+            'cabinets': [
+              {
+                'name': '参考',
+                'seriesName': '自然',
+                'seriesId': 'PRIVATE-s1',
+                'cabinetId': 'PRIVATE-c2'
+              },
+            ],
+          },
+          {'title': '未分类', 'cabinets': []},
+        ],
+        'raw': 'PRIVATE-UNRECOGNIZED-${'甲' * 1700}',
+      },
+    );
+    final material = _text(_history(flow.compression.single).last);
+    final event = jsonDecode(material)['steps'].single['events'].last;
+    expect(event['cabinets'].single, {
+      'name': '收藏',
+      'shelf': 'comic',
+      'bookCount': 0,
+      'folders': [
+        {'name': '待整理', 'bookCount': 0}
+      ],
+    });
+    expect(event['results'].first['groupName'], '工具书');
+    expect(event['results'].first['cabinets'].single,
+        {'name': '参考', 'seriesName': '自然'});
+    expect(event['results'].last['cabinets'], isEmpty);
+    expect(material, isNot(contains('PRIVATE')));
+  });
+  test(
       'metadata, pagination and empty replacement facts survive without exposing operational IDs',
       () async {
     final flow = _Flow('openai');

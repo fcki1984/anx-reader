@@ -250,7 +250,10 @@ void main() {
     scratch.writeAsStringSync('unfinished');
     await restart();
     expect(scratch.existsSync(), isFalse);
-    final resumed = await send('PUT', base, body: meta);
+    final resumed =
+        await send('PUT', base, body: {...meta, 'chunkSize': chunkSize});
+    expect(await send('PUT', base, body: meta), resumed);
+    await send('PUT', base, body: {...meta, 'chunkSize': 500000}, status: 409);
     expect(resumed['received'], [
       {'index': 1, 'sha256': sha(last)}
     ]);
@@ -319,6 +322,20 @@ void main() {
       metadata(0),
       metadata(-1),
       metadata(3, purpose: 'blob'),
+      metadata(3, purpose: 'blob', extra: {
+        'sha256': sha(original),
+        'kind': 'book',
+        'chunkSize': chunkSize
+      }),
+      for (final value in [
+        null,
+        499999,
+        (16 << 20) + 1,
+        500000.0,
+        '500000',
+        true
+      ])
+        metadata(3, extra: {'chunkSize': value}),
       metadata(3, purpose: 'edition'),
       {...metadata(3), 'fileName': '../x.fb2'},
       metadata(3, extra: {'bookKey': 'other'}),
@@ -526,6 +543,111 @@ void main() {
     };
   }
 
+  test('a 1 MB Web import accepts two exact 500000 byte parts in parallel',
+      () async {
+    headers = await webHeaders('reader');
+    const block = 500000;
+    final data = Uint8List(2 * block)
+      ..fillRange(0, 2 * block, 32)
+      ..setAll(0, original);
+    final first = Uint8List.sublistView(data, 0, block);
+    final last = Uint8List.sublistView(data, block);
+    final meta = metadata(data.length, extra: {'chunkSize': block});
+    expect(
+        (await send('PUT', base, body: meta, status: 201))['chunkSize'], block);
+    await part(2, original, status: 400);
+    await part(1, last.sublist(1), status: 400);
+    await part(0, Uint8List(block + 1), status: 413);
+    expect((await send('GET', base))['received'], isEmpty);
+    final replies = await Future.wait([part(1, last), part(0, first)]);
+    for (final reply in replies) {
+      expect(reply['chunkSize'], block);
+    }
+    expect((await send('POST', '$base/commit'))['chunkSize'], block);
+    final result = await finish();
+    expect(result['result']['fileSha256'], sha(data));
+    expect(await send('PUT', base, body: meta), result);
+    await send('PUT', base, body: metadata(data.length), status: 409);
+    expect(app.db.listBooks(), hasLength(1));
+  });
+
+  test('one Web upload admits eight concurrent streams and retries the ninth',
+      () async {
+    headers = await webHeaders('reader');
+    const block = 500003;
+    final bytes = Uint8List(block)..fillRange(0, block, 32);
+    final hash = sha(bytes);
+    final meta =
+        metadata(block * 8 + original.length, extra: {'chunkSize': block});
+    await send('PUT', base, body: meta);
+    final ready = Completer<void>(), release = Completer<void>();
+    var started = 0;
+    Stream<List<int>> held() async* {
+      yield bytes.sublist(0, 1);
+      if (++started == 8) ready.complete();
+      await release.future;
+      yield Uint8List.sublistView(bytes, 1);
+    }
+
+    final uploads = Future.wait([
+      for (var i = 0; i < 8; i++)
+        send('PUT', '$base/parts/$i',
+            body: held(), extra: {'x-anx-chunk-sha256': hash}),
+    ]);
+    try {
+      await ready.future.timeout(const Duration(seconds: 5));
+      expect((await part(8, original, status: 429))['error'], 'upload_busy');
+      expect((await send('GET', base))['received'], isEmpty);
+    } finally {
+      release.complete();
+      await uploads;
+    }
+    final done = await part(8, original);
+    expect(done['received'], hasLength(9));
+    expect(
+        (await send('GET', '/api/uploads'))['records'].single['receivedBytes'],
+        meta['sizeBytes']);
+    // Reconcile a truncated full part without discarding the short tail.
+    final broken = staged().singleWhere((f) => p.basename(f.path) == '2.chunk');
+    await broken.writeAsBytes(bytes.sublist(1));
+    await restart();
+    final record = (await send('GET', '/api/uploads'))['records'].single;
+    expect(record['chunkSize'], block);
+    expect(record['receivedBytes'], block * 7 + original.length);
+    final resumed = await send('PUT', base, body: meta);
+    expect((resumed['received'] as List).map((part) => part['index']),
+        [0, 1, 3, 4, 5, 6, 7, 8]);
+    expect(await part(2, bytes), done);
+  });
+
+  test('Web edition preserves a 16 MiB part through preview and restart',
+      () async {
+    await seed();
+    headers = await webHeaders('reader');
+    const block = 16 << 20;
+    final data = Uint8List(block + revised.length)
+      ..fillRange(0, block, 32)
+      ..setAll(block, revised);
+    final meta = metadata(data.length, purpose: 'edition', extra: {
+      'chunkSize': block,
+      'bookKey': key(original),
+      'bookVersion': app.db.getBook(key(original))!.serverSeq,
+    });
+    await send('PUT', base, body: meta);
+    await part(1, revised);
+    await part(0, Uint8List.sublistView(data, 0, block));
+    await send('POST', '$base/commit', status: 202);
+    expect((await finish(state: 'preview'))['chunkSize'], block);
+    await restart();
+    final record = (await send('GET', '/api/uploads'))['records'].single;
+    expect(record['chunkSize'], block);
+    expect(record['receivedBytes'], data.length);
+    await send('POST', '$base/confirm', body: {'relation': 'new'}, status: 202);
+    final result = await finish();
+    expect(result['chunkSize'], block);
+    expect(result['result']['fileSha256'], sha(data));
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
   test('cookie, CSRF, native token rotation, generation and backup isolation',
       () async {
     final web =
@@ -594,12 +716,14 @@ void main() {
       'another browser resumes only acknowledged Web chunks after logout and restart',
       () async {
     final a = await webHeaders('a'), b = await webHeaders('b');
-    final first = Uint8List(chunkSize)
-      ..fillRange(0, chunkSize, 32)
+    const block = 750001;
+    final first = Uint8List(block)
+      ..fillRange(0, block, 32)
       ..setAll(0, utf8.encode('<FictionBook><body>'));
     final last = utf8.encode('尾块</body></FictionBook>');
     final size = first.length + last.length;
-    final meta = metadata(size, extra: {'groupKey': 'group:root'});
+    final meta =
+        metadata(size, extra: {'groupKey': 'group:root', 'chunkSize': block});
     final proof = {
       'x-anx-upload-content': sha(utf8.encode('original content'))
     };
@@ -614,6 +738,7 @@ void main() {
         auth: b, extra: {'x-anx-library': 'another-library'}, status: 409);
     final pending =
         (await send('GET', '/api/uploads', auth: b))['records'].single;
+    expect(pending['chunkSize'], block);
     expect(pending['receivedBytes'], last.length);
     expect(pending['state'], 'uploading');
     expect(pending['contentKey'], proof.values.single);
@@ -632,8 +757,18 @@ void main() {
     await app.auth.revokeDevice(a['x-anx-device']!);
     await restart();
     await send('GET', '/api/uploads', auth: a, status: 401);
-    expect((await send('GET', base, auth: b))['received'].single['sha256'],
-        sha(last));
+    final resumed = await send('GET', base, auth: b);
+    expect(resumed['chunkSize'], block);
+    expect(resumed['received'].single['sha256'], sha(last));
+    for (final changed in [
+      {...meta}..remove('chunkSize'),
+      {...meta, 'chunkSize': block + 1}
+    ]) {
+      expect(
+          (await send('PUT', base,
+              auth: b, body: changed, extra: proof, status: 409))['error'],
+          'upload_conflict');
+    }
     expect(app.db.listBooks(), isEmpty);
     await send('PUT', base,
         auth: b, body: meta, extra: {...proof, 'if-match': '*'});
@@ -680,10 +815,10 @@ void main() {
     final b = await webHeaders('new web');
     await app.auth.revokeDevice(a['x-anx-device']!);
     await restart();
-    expect(
-        (await send('GET', '/api/uploads', auth: b))['records']
-            .single['receivedBytes'],
-        revised.length);
+    final legacy =
+        (await send('GET', '/api/uploads', auth: b))['records'].single;
+    expect(legacy['receivedBytes'], revised.length);
+    expect(legacy['chunkSize'], chunkSize);
     final resultPath = '/api/import/results?source=shelf';
     final prior = (await send('GET', resultPath, auth: b))['results'].single;
     expect(prior['fileName'], 'old.fb2');

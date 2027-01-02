@@ -3,8 +3,8 @@ import { api, ApiError, checkUploadSize } from './client';
 import type { CloudBook } from './types';
 import { importError, shelfViews, type ShelfView } from '../utils/shelf';
 import {
-  chunkThreshold,
-  concurrency,
+  shouldChunk,
+  uploadIdentityChanged,
   stopUploads,
   availableUploads,
   uploadScope,
@@ -12,6 +12,7 @@ import {
   type Transfer,
   type UploadRecord,
 } from './uploadTasks';
+import { maxParallelParts, TransferRate } from './uploadScheduler';
 
 type Location = {
   destination: string;
@@ -52,6 +53,17 @@ export function fileAmount(bytes: number) {
       : bytes + ' B';
 }
 
+export function uploadEstimate(bytes: number, mbPerSecond: number) {
+  if (bytes <= 0 || mbPerSecond <= 0) return '';
+  const seconds = Math.ceil(bytes / 1_000_000 / mbPerSecond);
+  const remaining = seconds < 60 ? seconds + ' 秒'
+    : seconds < 3600 ? Math.ceil(seconds / 60) + ' 分钟'
+      : Math.floor(seconds / 3600) + ' 小时 ' + Math.floor((seconds % 3600) / 60) + ' 分钟';
+  const rate = mbPerSecond < 1 ? Math.max(1, Math.round(mbPerSecond * 1000)) + ' KB/s'
+    : mbPerSecond.toFixed(2) + ' MB/s';
+  return rate + ' · 还需约 ' + remaining;
+}
+
 export function canPause(row: ImportRow) {
   return ['queued', 'checking', 'uploading'].includes(row.phase);
 }
@@ -85,8 +97,8 @@ class ImportQueue {
   private running = false;
   private stopped = false;
   private batch = 0;
-  private started = 0;
-  private pausedAt = 0;
+  private readonly rate = new TransferRate();
+  private lastTick?: ReturnType<typeof setTimeout>;
   private refresh?: ReturnType<typeof setTimeout>;
   private restoring?: Promise<void>;
   private lookupError = '';
@@ -167,23 +179,22 @@ class ImportQueue {
     return !this.stopped && this.scope === uploadScope();
   }
 
-  private emit() {
+  private emit(bytesSent = 0) {
     if (!this.current()) return;
     const batch = this.rows.filter((row) => row.batch === this.batch);
-    const now = performance.now();
-    const transmitting = batch.some(canPause);
-    if (!transmitting && !this.pausedAt) this.pausedAt = now;
-    if (transmitting && this.pausedAt) {
-      this.started += now - this.pausedAt;
-      this.pausedAt = 0;
+    const transmitting = batch.some((row) => row.phase === 'uploading' && row.sent < row.size);
+    if (!transmitting) this.rate.reset();
+    const speed = transmitting ? this.rate.update(bytesSent) / 1_000_000 : 0;
+    // Drop stale speeds when no more progress events arrive during a stall.
+    clearTimeout(this.lastTick);
+    if (speed > 0) {
+      this.lastTick = setTimeout(() => this.emit(), 1000);
     }
-    const elapsed = now - this.started;
-    const bytes = batch.reduce((sum, item) => sum + item.transferred, 0);
     const finished = this.running && !batch.some(inProgress) ? report(batch) : undefined;
     this.snapshot = {
       rows: [...this.rows],
       batch: this.batch,
-      speed: transmitting && elapsed > 0 ? bytes / elapsed / 1000 : 0,
+      speed,
       summary: finished?.summary ?? (this.running ? '' : this.snapshot.summary),
       lookupError: this.lookupError,
     };
@@ -203,8 +214,7 @@ class ImportQueue {
   private begin() {
     if (this.running) return;
     this.running = true;
-    this.started = performance.now();
-    this.pausedAt = 0;
+    this.rate.reset();
     this.batch++;
     this.rows = this.rows.filter((row) => row.phase === 'failed' || row.phase === 'select');
   }
@@ -254,7 +264,7 @@ class ImportQueue {
   private prepare(row: ImportRow, file: File) {
     if (
       row.task?.expired ||
-      (row.task && !row.task.record.state && row.task.record.sizeBytes < chunkThreshold && file !== row.file)
+      (row.task && !row.task.record.state && !shouldChunk(row.task.record.sizeBytes) && file !== row.file)
     ) {
       void row.task?.discard();
       row.task = undefined;
@@ -367,6 +377,7 @@ class ImportQueue {
   stop() {
     this.stopped = true;
     clearTimeout(this.refresh);
+    clearTimeout(this.lastTick);
     for (const row of this.rows) {
       row.controller?.abort();
       row.task?.abandon();
@@ -390,7 +401,7 @@ class ImportQueue {
   private pump() {
     if (!this.current()) return;
     let available =
-      concurrency - this.rows.filter((r) => r.phase === 'uploading' || r.phase === 'checking').length;
+      maxParallelParts - this.rows.filter((r) => r.phase === 'uploading' || r.phase === 'checking').length;
     for (const row of this.rows) {
       if (available <= 0) break;
       if (row.phase !== 'queued') continue;
@@ -410,15 +421,14 @@ class ImportQueue {
     // Keep an invalid file in a large selection from recursing into pump.
     await Promise.resolve();
     if (!live()) return;
-    const previous = row.transferred;
     const update = (value: Transfer) => {
       if (!live()) return;
       const waiting = row.phase !== 'processing' && value.phase === 'processing';
       if (waiting) sentAt = performance.now();
+      const before = row.transferred;
       Object.assign(row, value);
-      row.transferred = Math.min(row.size, previous + value.transferred);
       if (waiting) this.pump();
-      else this.emit();
+      else this.emit(row.transferred - before);
     };
     try {
       const invalid = importError(file.name, row.view);
@@ -438,8 +448,8 @@ class ImportQueue {
       );
       if (
         row.task.record.state ||
-        file.size >= chunkThreshold ||
-        row.task.record.sizeBytes >= chunkThreshold
+        shouldChunk(file.size) ||
+        shouldChunk(row.task.record.sizeBytes)
       ) {
         const receipt = await row.task.send(file, signal, update);
         result = receipt.result as typeof result;
@@ -486,11 +496,7 @@ class ImportQueue {
       this.refresh ??= setTimeout(() => this.invalidate(), 350);
     } catch (e) {
       if (!live()) return;
-      if (
-        e instanceof ApiError &&
-        ((e.status === 401 && e.code === 'unauthorized') ||
-          ['device_changed', 'library_changed'].includes(e.code))
-      ) {
+      if (uploadIdentityChanged(e)) {
         clearShelfImports(this.client);
         return;
       }

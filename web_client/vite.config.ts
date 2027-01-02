@@ -114,6 +114,10 @@ export default defineConfig({
   optimizeDeps: { include: ['lowlight'] },
   plugins: [pdfAssets(), readerPaper(), react(), tailwindcss(), readerEngine(), serveRepoFoliateJs(), retryFailedImports()],
   build: {
+    // retryFailedImports rewrites literal imports, so Vite cannot discover
+    // their CSS preload dependencies. Keep JS lazy and load all page styles
+    // through the entry stylesheet covered by the boot failure handler.
+    cssCodeSplit: false,
     rollupOptions: {
       output: {
         // Retrying a page with a fresh URL cannot retry failed static imports

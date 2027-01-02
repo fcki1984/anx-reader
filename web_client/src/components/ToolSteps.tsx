@@ -44,7 +44,9 @@ function resultStatus(s: ToolReceipt, live?: boolean) {
   if (s.status === 'skipped') return '未执行';
   if (s.status !== 'success') return s.status === 'pending' && live ? '进行中' : '未确认完成';
   if (s.name === 'search_web' && s.selectionIssue === 'agent_format') return '已保留候选网页';
-  if (s.requiresConfirmation) return '等待确认';
+  // A receipt records what the tool did. The proposal card owns the current
+  // decision, including split batches in which only some items were applied.
+  if (s.requiresConfirmation) return '已生成提议';
   if (s.unreadableSessions) return '部分对话无法读取';
   if (s.pageFallback) return '仅当前页';
   if (s.name === 'read_chapter' && (s.complete === false || s.sharedPage ||
@@ -179,7 +181,7 @@ function toolSummary(s: ToolReceipt) {
     chapterRange(s),
     s.characters != null && '读取 ' + s.characters + ' 字',
     s.truncated && '已截短',
-    s.requiresConfirmation && '生成 ' + (s.count ?? 1) + ' 条待确认提议',
+    s.requiresConfirmation && '生成 ' + (s.count ?? 1) + ' 条提议',
     !!s.unchangedCount && s.unchangedCount + ' 项已是目标状态',
     !unavailable(s) &&
       searchKinds.has(s.name) &&
@@ -290,7 +292,7 @@ function receipt(step: ToolReceipt) {
   return <>
     {summary && <div>{summary}</div>}
     {sources?.map((row, i) => <Source key={i} source={row} bookTitle={step.bookTitle} />)}
-    {step.requiresConfirmation && <p>提议是否已应用，请查看确认记录。</p>}
+    {step.requiresConfirmation && <p>只有在提议卡片中确认的修改才会生效。</p>}
   </>;
 }
 

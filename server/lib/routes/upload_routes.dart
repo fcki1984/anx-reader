@@ -23,7 +23,7 @@ import 'library_routes.dart';
 import 'sync_routes.dart';
 import 'upload_body.dart';
 
-const _chunkSize = 8 << 20;
+const _defaultChunkSize = 8 << 20;
 const _ttl = Duration(days: 1);
 const _previewTtl = Duration(minutes: 10);
 const _missing = UploadFailure(404, 'upload_not_found', 'Upload not found.');
@@ -65,8 +65,9 @@ class _Job {
   final _Json? outcome, confirmation;
   final Map<String, String> received;
   int get size => meta['sizeBytes'];
-  int get count => (size + _chunkSize - 1) ~/ _chunkSize;
-  int length(int index) => min(_chunkSize, size - index * _chunkSize);
+  int get chunkSize => meta['chunkSize'] ?? _defaultChunkSize;
+  int get count => (size + chunkSize - 1) ~/ chunkSize;
+  int length(int index) => min(chunkSize, size - index * chunkSize);
   bool get expired => expires <= DateTime.now().millisecondsSinceEpoch;
 
   Response response({int status = 200, bool storageFailure = false}) => jsonOk({
@@ -74,7 +75,7 @@ class _Job {
         'purpose': meta['purpose'],
         'fileName': meta['fileName'],
         'sizeBytes': size,
-        'chunkSize': _chunkSize,
+        'chunkSize': chunkSize,
         'state': storageFailure
             ? 'failed'
             : state == 'receiving'
@@ -261,6 +262,7 @@ class UploadRoutes {
         else if (row['folder'] != null) 'folder': row['folder'],
         'fileName': meta['fileName'],
         'sizeBytes': job.size,
+        'chunkSize': job.chunkSize,
         if (meta['_contentKey'] != null) 'contentKey': meta['_contentKey'],
         'state': _blocked(job) ? 'blocked' : job.state,
         'receivedBytes': job.received.keys.fold<int>(
@@ -442,6 +444,14 @@ class UploadRoutes {
     final name = body['fileName'];
     final size = body['sizeBytes'];
     final digest = body['sha256'];
+    final chunkSize = body['chunkSize'];
+    if (body.containsKey('chunkSize') &&
+        (purpose == 'blob' ||
+            chunkSize is! int ||
+            chunkSize < 500000 ||
+            chunkSize > (16 << 20))) {
+      throw _invalid;
+    }
     if (size is num && size > maxUploadBytes) throw uploadSizeUnrepresentable;
     if (name is! String ||
         name.trim().isEmpty ||
@@ -498,11 +508,14 @@ class UploadRoutes {
       'purpose': purpose,
       'fileName': name,
       'sizeBytes': size,
+      if (chunkSize != null) 'chunkSize': chunkSize,
       if (digest != null) 'sha256': digest,
       for (final key in allowed)
         if (body[key] != null) key: body[key],
     };
     if (body.keys.any((key) => !normalized.containsKey(key))) throw _invalid;
+    // Keep retries with an explicit default identical to pre-existing jobs.
+    if (chunkSize == _defaultChunkSize) normalized.remove('chunkSize');
     return normalized;
   }
 

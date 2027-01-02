@@ -11,6 +11,7 @@ import 'ai_failure.dart';
 import 'conversation_codec.dart';
 import 'conversation_search.dart';
 import 'model_transport.dart';
+import 'shelf_cabinets.dart';
 
 part 'chat_message_lookup.dart';
 part 'shelf_proposals.dart';
@@ -19,10 +20,11 @@ const _uuid = Uuid();
 const _root = 'group:root';
 const _invalid = FormatException('Invalid or unavailable proposal');
 
-/// Only independent draft creation may skip a no-op. A confirmation must
-/// still reject a plan whose target changed since the reader saw its preview.
+/// Skip an unchanged item or a wholly unchanged plan only when drafting.
 class _AlreadySet extends FormatException {
-  const _AlreadySet() : super('Already in the requested state');
+  const _AlreadySet({this.wholePlan = false})
+      : super('Already in the requested state');
+  final bool wholePlan;
 }
 
 String _hash(Object? data) =>
@@ -59,13 +61,16 @@ Map<String, (String, Json)> _proposalSpecs({bool? forBook, int? memoryCount}) {
   return {
     'bookshelf_organize': (
       attached
-          ? 'Move the attached book to folder name on its shelf (created if missing) or ungroup it. Omit bookKey. Folder names are unique across book and comic shelves.'
-          : 'Move an exact bookKey to folder name (created on its shelf if missing) or ungroup it. Use rename with name and newName, or deleteEmpty with name. Folder names must be unique across book and comic shelves. Set atomic=true for one plan, otherwise each change is confirmed separately. For a plan, renames run first, then moves using final names, then deletions of emptied folders. Move each book once.',
+          ? 'Only the attached book. Omit bookKey. Use move for a root-level ordinary folder by name, ungroup to leave it, or addToCabinet with cabinet name and optional folderName inside that cabinet (seriesName in lookup). Missing destinations are created on this book’s shelf. Omit folderName to keep its existing position. Other cabinets and ordinary folders are independent.'
+          : 'createCabinet creates a cabinet (书柜) by name. createCabinetFolder creates an empty folder inside it using cabinet name and folderName (seriesName in lookup). shelf defaults to book, use comic for comics. addToCabinet takes exact bookKey and cabinet name. Specify folderName to place or move the book inside that cabinet, omit it to keep an existing placement. Missing cabinets and folders are created. Other cabinets and the ordinary folder are unaffected. Cabinet names are unique per shelf, folder names per cabinet. For ordinary root-level folders only: createFolder by name, move an exact bookKey to name (created if missing), ungroup, rename (name and newName), deleteEmpty (name). Ordinary folder names are unique across shelves. For a book, shelf is inferred. Set atomic=true for one plan, otherwise each change is confirmed separately. Rename first, use final names, move each book at most once per cabinet or ordinary folder, then delete emptied ordinary folders.',
       _changes({
-        'action': _options(
-            attached ? 'move ungroup' : 'move ungroup rename deleteEmpty'),
+        'action': _options(attached
+            ? 'move ungroup addToCabinet'
+            : 'move ungroup rename deleteEmpty createFolder createCabinet createCabinetFolder addToCabinet'),
         'bookKey': _text,
         'name': _text,
+        'folderName': _text,
+        'shelf': _options('book comic'),
         if (!attached) 'newName': _text
       }, shelf: !attached)
     ),
@@ -421,6 +426,7 @@ void addProposalTools(
       final changes =
           args['atomic'] == true ? [args] : args['changes'] as List? ?? [args];
       final drafts = <Document>[];
+      final display = _ShelfDisplay(db);
       var unchanged = 0;
       final chats = <String>{};
       for (final change in changes.cast<Json>()) {
@@ -440,6 +446,9 @@ void addProposalTools(
           'sessionId': sessionId,
           'state': 'pending',
           if (tool == 'manage_chats') 'chatVersion': 2,
+          if (tool == 'bookshelf_organize' ||
+              tool == 'apply_book_tags' && change['atomic'] == true)
+            'shelfVersion': 2,
           if (tool == 'personal_memory' && change['action'] == 'add')
             'memoryId': DateTime.now().microsecondsSinceEpoch.toString(),
           if (key != null) 'bookKey': key,
@@ -450,11 +459,11 @@ void addProposalTools(
           'args': jsonDecode(jsonEncode(change)),
         };
         try {
-          final plan = _Proposal(db, draft).plan();
+          final plan = _Proposal(db, draft, display: display).plan();
           drafts.add({...draft, ...plan.preview});
-        } on _AlreadySet {
+        } on _AlreadySet catch (e) {
           // A combined plan may depend on the exact order of its changes.
-          if (args['atomic'] == true) rethrow;
+          if (args['atomic'] == true && !e.wholePlan) rethrow;
           unchanged++;
         }
       }
@@ -491,6 +500,9 @@ void applyReadingProposal(
       (proposal['bookKey'] ?? '') != (bookKey ?? '')) throw _invalid;
   final tool = proposal['tool'];
   final schema = _specs[tool]?.$2;
+  if (proposal.containsKey('shelfVersion') && proposal['shelfVersion'] != 2) {
+    throw _invalid;
+  }
   if (schema == null || proposal['id'] is! String || proposal['args'] is! Json)
     throw _invalid;
   final fields = schema['properties'] as Map;
@@ -508,7 +520,10 @@ void applyReadingProposal(
 typedef _Plan = ({Document preview, void Function(String device) apply});
 
 class _Proposal {
-  _Proposal(this.db, this.draft, {this.session});
+  _Proposal(this.db, this.draft, {this.session, _ShelfDisplay? display})
+      : display = display ?? _ShelfDisplay(db);
+  final _ShelfDisplay display;
+  bool get modernShelf => draft['shelfVersion'] == 2;
   final CloudDatabase db;
   final Document draft;
   final Document? session;
@@ -548,14 +563,18 @@ class _Proposal {
         'cfi',
         'memoryId'
       ])
-        key: draft[key]
+        key: draft[key],
+      if (modernShelf) 'shelfVersion': 2,
     };
+    final inputs = [db.libraryId, db.generation, fields, version];
     return (
       preview: {
         'title': title,
         'before': before,
         'after': after,
-        'version': _hash([db.libraryId, db.generation, fields, version])
+        'version': args['atomic'] == true && !modernShelf
+            ? _legacyShelfHash(inputs)
+            : _hash(inputs)
       },
       apply: apply
     );
@@ -576,6 +595,12 @@ class _Proposal {
   }
 
   _Plan organize() {
+    if (const {
+      'createFolder',
+      'createCabinet',
+      'createCabinetFolder',
+      'addToCabinet'
+    }.contains(action)) return _ShelfPlan(this).build();
     final groups = db.listGroups(includeDeleted: true);
     final name = action == 'ungroup' ? '' : _required(args['name']);
     final key =
@@ -604,10 +629,10 @@ class _Proposal {
       if (!remove && next == group.name) throw const _AlreadySet();
       return preview(
           remove ? '删除空文件夹' : '重命名文件夹',
-          group.name,
+          modernShelf ? display.folder(group.name) : group.name,
           remove
               ? (group.shelf == 'mixed' ? '移除空文件夹，同时影响书籍和漫画' : '移除空文件夹')
-              : '$next（${group.shelf == "mixed" ? "同时影响书籍和漫画，" : ""}涉及 ${members.length} 本书）',
+              : '${modernShelf ? display.folder(next) : next}（${group.shelf == "mixed" ? "同时影响书籍和漫画，" : ""}涉及 ${members.length} 本书）',
           [
             group.toJson(),
             members.map((r) => r.values.toList()).toList()
@@ -618,8 +643,8 @@ class _Proposal {
       });
     }
     if (!['move', 'ungroup'].contains(action)) throw _invalid;
-    only(action == 'move' ? 'action name bookKey' : 'action bookKey');
     final row = book(), b = row.record;
+    checkMove(row);
     if (group != null &&
         !group.isDeleted &&
         !db.acceptsGroup(key, row.format)) {
@@ -634,8 +659,16 @@ class _Proposal {
     final from = groups
         .where((g) => g.groupKey == b.groupKey && !g.isDeleted)
         .firstOrNull;
-    return preview('移动《${b.title}》', from?.name ?? '书架根目录',
-        key == _root ? '书架根目录' : '$name（缺少时新建）', [
+    final before = from == null
+        ? '书架根目录'
+        : modernShelf
+            ? display.folder(from.name, from)
+            : from.name;
+    final after = key == _root
+        ? '书架根目录'
+        : '${modernShelf ? display.folder(name) : name}（缺少时新建）';
+    return preview(modernShelf ? '移动 ${display.book(row)}' : '移动《${b.title}》',
+        before, after, [
       b.metaHlc.encode(),
       row.fileSha256,
       from?.hlc.encode(),
@@ -643,25 +676,44 @@ class _Proposal {
       FolderOrder.shelfOf(row.format),
     ], (device) {
       if (key != _root && (group == null || group.isDeleted)) {
-        final now = _now();
-        db.upsertMergedGroupInTxn(
-            SyncGroupRecord(
-                groupKey: key,
-                name: name,
-                shelf: FolderOrder.shelfOf(row.format),
-                parentKey: _root,
-                isDeleted: false,
-                createTimeIso: now,
-                updateTimeIso: now,
-                hlc: db.nextServerHlc(nodeId: device, observe: group?.hlc)),
-            sourceDevice: device);
+        createFolder(device, key, name, FolderOrder.shelfOf(row.format), group);
       }
-      db.upsertMergedBookInTxn(
-          b.copyWith(
-              groupKey: key,
-              metaHlc: db.nextServerHlc(nodeId: device, observe: b.metaHlc)),
-          sourceDevice: device);
+      moveBook(device, b, key);
     });
+  }
+
+  void checkMove(CloudBookRow row) {
+    only(action == 'move'
+        ? 'action name bookKey shelf'
+        : 'action bookKey shelf');
+    if (args['shelf'] != null &&
+        args['shelf'] != FolderOrder.shelfOf(row.format)) {
+      throw _invalid;
+    }
+  }
+
+  void moveBook(String device, SyncBookRecord book, String key) {
+    db.upsertMergedBookInTxn(
+        book.copyWith(
+            groupKey: key,
+            metaHlc: db.nextServerHlc(nodeId: device, observe: book.metaHlc)),
+        sourceDevice: device);
+  }
+
+  void createFolder(String device, String key, String name, String shelf,
+      SyncGroupRecord? old) {
+    final now = _now();
+    db.upsertMergedGroupInTxn(
+        SyncGroupRecord(
+            groupKey: key,
+            name: name,
+            shelf: shelf,
+            parentKey: _root,
+            isDeleted: false,
+            createTimeIso: now,
+            updateTimeIso: now,
+            hlc: db.nextServerHlc(nodeId: device, observe: old?.hlc)),
+        sourceDevice: device);
   }
 
   _Plan tags() {

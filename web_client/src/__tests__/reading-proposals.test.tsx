@@ -227,14 +227,16 @@ it('links a confirmed chapter rule to this exact edition and requires explicit p
 });
 
 it('reviews one complete shelf batch and sends only the stored proposal ID after explicit approval', async () => {
+  const invalidate = vi.spyOn(client, 'invalidateQueries');
   const send = vi.spyOn(api, 'markProposal').mockResolvedValue({ ok: true });
   const move = {
     ...item, tool: 'bookshelf_organize', bookKey: undefined, shelfBatch: true,
-    title: '整批整理文件夹（3 项）', after: '新建文件夹 春日\n移动 <山居> 到春日\n删除移空后的文件夹 待整理',
+    title: '整批整理书架（4 项）', after: '新建文件夹 春日\n移动 <山居> 到春日\n删除移空后的文件夹 待整理\n加入书柜 待读',
   };
   const draft = { ...props, bookKey: undefined, proposals: [move], grants: ['bookshelf_lookup'] };
   await render(draft);
-  expect(target.querySelectorAll('ol li')).toHaveLength(3);
+  expect(target.querySelectorAll('ol li')).toHaveLength(4);
+  expect(target.textContent).toContain('加入书柜 待读');
   expect(target.textContent).toContain('<山居>');
   expect(button('确认整批应用').disabled).toBe(true);
   expect(button('取消整批').disabled).toBe(false);
@@ -243,7 +245,12 @@ it('reviews one complete shelf batch and sends only the stored proposal ID after
   await act(async () => button('确认整批应用').click());
   expect(send).toHaveBeenCalledOnce();
   expect(send).toHaveBeenCalledWith('session', move.id, 'applied', move.tool, undefined, 10);
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ['cabinets'] });
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ['groups'] });
   expect(target.textContent).toContain('已应用');
+  expect(target.querySelector('article details')?.hasAttribute('open')).toBe(false);
+  expect(target.querySelectorAll('article details li')).toHaveLength(4);
+  expect(target.querySelectorAll('article button')).toHaveLength(0);
 });
 
 it('can cancel a tag batch after revocation and cannot apply it later', async () => {
@@ -256,5 +263,6 @@ it('can cancel a tag batch after revocation and cannot apply it later', async ()
   await act(async () => button('取消整批').click());
   expect(send).toHaveBeenCalledWith('session', edit.id, 'cancelled', undefined, undefined, 10);
   expect(target.textContent).toContain('已取消');
+  expect(target.querySelectorAll('article details li')).toHaveLength(2);
   expect(target.querySelectorAll('button')).toHaveLength(0);
 });

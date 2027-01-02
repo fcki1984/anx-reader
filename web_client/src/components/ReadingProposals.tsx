@@ -166,9 +166,11 @@ function ProposalReview({
         const keys =
           item.tool === 'create_book_note'
             ? ['notes', 'bookNotes', 'books']
-            : item.tool === 'bookshelf_organize' || item.tool === 'apply_book_tags'
-              ? ['books', 'groups', 'tags']
-              : ['readingData'];
+            : item.tool === 'bookshelf_organize'
+              ? ['books', 'groups', 'cabinets']
+              : item.tool === 'apply_book_tags'
+                ? ['books', 'groups', 'tags']
+                : ['readingData'];
         for (const key of keys) void queryClient.invalidateQueries({ queryKey: [key] });
       }
       onApplied?.();
@@ -187,18 +189,34 @@ function ProposalReview({
       setBusy(false);
     }
   };
+  const changes = batch ? (
+    <ol aria-label="整批修改明细" className="mt-2 list-decimal space-y-2 pl-5">
+      {item.after.split('\n').map((line, index) => (
+        <li key={index} className="whitespace-pre-wrap">{line}</li>
+      ))}
+    </ol>
+  ) : (
+    <p className="whitespace-pre-wrap">{item.after}</p>
+  );
   return (
     <article className="mt-2 min-w-0 space-y-2 border-t border-[var(--anx-outline-variant)] pt-3 [overflow-wrap:anywhere]">
       <strong>{item.title}</strong>
       {!pending ? (
-        <p>
+        <div>
           {state === 'applied' ? (destination ? '已保存规则' : '已应用') : '已取消'}
           {state === 'applied' && destination && (
             <Link className="ml-3 text-[var(--anx-primary)] underline" to={destination}>
               {rule?.kind === 'chapters' ? '去书内预览目录' : '去书内查看替换'}
             </Link>
           )}
-        </p>
+          {(item.tool === 'bookshelf_organize' || item.tool === 'apply_book_tags') && (
+            <details className="mt-1">
+              <summary className="cursor-pointer">查看提议明细</summary>
+              {item.before && <p className="whitespace-pre-wrap">原来为{item.before}</p>}
+              {changes}
+            </details>
+          )}
+        </div>
       ) : (
         <>
           {item.before && (
@@ -225,21 +243,10 @@ function ProposalReview({
             </div>
           )}
           <div className="rounded-lg bg-[var(--anx-surface)] p-2">
-            {batch ? (
-              <>
-                <p>请核对整份方案。确认后一起生效，任一项过期都不会写入。</p>
-                <ol aria-label="整批修改明细" className="mt-2 list-decimal space-y-2 pl-5">
-                  {item.after.split('\n').map((line, index) => (
-                    <li key={index} className="whitespace-pre-wrap">{line}</li>
-                  ))}
-                </ol>
-              </>
-            ) : (
-              <>
-                <span className="opacity-70">拟改为</span>
-                <p className="whitespace-pre-wrap">{item.after}</p>
-              </>
-            )}
+            {batch
+              ? <p>请核对整份方案。确认后一起生效，任一项过期都不会写入。</p>
+              : <span className="opacity-70">拟改为</span>}
+            {changes}
           </div>
           {!match ? <p>请回到原会话刷新后核对。</p> : !granted ? <p>该工具未启用。仍可取消提议。</p> : null}
           <div className="flex flex-wrap justify-end gap-2">

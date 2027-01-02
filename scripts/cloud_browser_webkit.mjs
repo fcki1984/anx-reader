@@ -118,7 +118,7 @@ try {
     await startup.route('**/*', (route) => {
       const { origin, pathname } = new URL(route.request().url());
       if (origin !== base) return route.abort();
-      const ext = pathname.match(/^\/assets\/index-[^/]+\.(js|css)$/)?.[1];
+      const ext = pathname.match(/^\/assets\/(?:index|style)-[^/]+\.(js|css)$/)?.[1];
       if (!recover && blocked.includes(ext)) {
         aborted.add(ext);
         return route.abort('connectionreset');
@@ -217,6 +217,36 @@ try {
     assert.equal(await page.evaluate(() => performance.timeOrigin), marker);
   }
   console.log('PASS notes, chat and settings each load one script and recover in place');
+  // A working settings script does not imply its styles made it into the
+  // production page. The development server injects these styles differently.
+  await page.getByRole('button', { name: '高级', exact: true }).click();
+  await page.getByRole('button', { name: '日志', exact: true }).click();
+  const logs = page.getByRole('region', { name: '云库运行日志' });
+  const event = logs.locator('.log-event').first();
+  await event.waitFor();
+  const checkLogs = async (narrow) => {
+    const layout = await event.evaluate((row) => {
+      const box = (selector) => row.querySelector(selector).getBoundingClientRect();
+      const time = box('time');
+      const level = box('b');
+      const text = box('span');
+      const arrow = box('svg');
+      return {
+        separated: time.right < level.left && level.right < arrow.left && arrow.top < time.bottom,
+        below: text.top >= time.bottom && text.top >= level.bottom,
+        inline: level.right < text.left && text.right < arrow.left && text.top < time.bottom,
+        fits: row.scrollWidth <= row.clientWidth + 1,
+      };
+    });
+    assert.deepEqual(layout, { separated: true, below: narrow, inline: !narrow, fits: true });
+    assert(await logs.getByRole('meter').isVisible(), 'Log capacity bar should be visible');
+    await shot(narrow ? 'logs-phone' : 'logs-desktop');
+  };
+  await checkLogs(false);
+  await page.setViewportSize({ width: 320, height: 760 });
+  await checkLogs(true);
+  await page.setViewportSize({ width: 1324, height: 968 });
+  console.log('PASS packaged log controls and rows keep desktop columns and stack on mobile');
   await failOnce('StatisticsPage');
   await page.locator('a[href="/statistics"]').click();
   await page.getByText('阅读统计加载失败', { exact: false }).waitFor();
@@ -353,7 +383,9 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/settings');
   const logout = page.getByRole('button', { name: '退出登录', exact: true });
-  await logout.waitFor();
+  // WebKit can paint the header while the initial preferences are still
+  // loading. Disconnect only when the logout button is ready for a click.
+  await logout.click({ trial: true });
   offline = true;
   await logout.click();
   await page.getByRole('alert').filter({ hasText: '未能确认退出' }).waitFor();

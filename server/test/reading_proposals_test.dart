@@ -159,7 +159,7 @@ void main() {
         grants: {'bookshelf_organize', 'apply_book_tags', 'personal_memory'},
         proposals: proposals);
     for (final (name, actions) in [
-      ('bookshelf_organize', ['move', 'ungroup']),
+      ('bookshelf_organize', ['move', 'ungroup', 'addToCabinet']),
       ('apply_book_tags', ['set']),
     ]) {
       final fields = tools[name]!.schema['properties'];
@@ -240,6 +240,207 @@ void main() {
     expect(app.db.getBook(key)!.record.readingPercentage, .6);
     await expectLater(apply(proposal, scope: key), throwsFormatException);
   });
+  test(
+      'independent cabinet additions share a missing target and preserve folder changes',
+      () async {
+    final plans = await draft('bookshelf_organize', {
+      'changes': [
+        {'action': 'createFolder', 'name': '空合集'},
+        {'action': 'createCabinet', 'name': '空柜'},
+        {'action': 'move', 'bookKey': key, 'name': '合卷'},
+        for (final k in [key, other])
+          {'action': 'addToCabinet', 'bookKey': k, 'name': '插画'},
+      ]
+    });
+    expect(plans, hasLength(5));
+    expect(plans.any((p) => p.containsKey('shelfBatch')), false);
+    expect(plans[3]['after'], contains('缺少时新建'));
+    for (final i in [0, 1, 2, 4, 3]) {
+      await apply(plans[i]);
+    }
+    expect(
+        app.db.groupShelf(SyncKeyBuilder.groupKey(id: 1, name: '空合集')), 'book');
+    expect(app.db.getBook(key)!.record.groupKey,
+        SyncKeyBuilder.groupKey(id: 1, name: '合卷'));
+    expect(
+        app.db.db
+            .select("SELECT shelf FROM shelf_cabinets WHERE name='空柜'")
+            .single['shelf'],
+        'book');
+    expect(app.db.db.select("""SELECT p.book_key FROM shelf_places p
+      JOIN shelf_cabinets c ON p.cabinet_id=c.id WHERE c.name='插画' AND c.shelf='comic'""").map((r) => r['book_key']),
+        unorderedEquals([key, other]));
+  });
+
+  test(
+      'attached shelf tool can add only the current book and cannot create empty targets',
+      () async {
+    const add = {'action': 'addToCabinet', 'name': '卷集'};
+    for (final change in [
+      {...add, 'bookKey': other},
+      {...add, 'action': 'createFolder'},
+      {...add, 'action': 'createCabinet'},
+      {...add, 'shelf': 'book'}
+    ]) {
+      await expectLater(
+          draft(
+              'bookshelf_organize',
+              {
+                'changes': [change]
+              },
+              scope: key),
+          throwsFormatException);
+    }
+    final plan = (await draft(
+            'bookshelf_organize',
+            {
+              'changes': [add]
+            },
+            scope: key))
+        .single;
+    await expectLater(apply(plan, scope: other), throwsFormatException);
+    expect(app.db.db.select('SELECT * FROM shelf_cabinets'), isEmpty);
+    await apply(plan, scope: key);
+    expect(
+        app.db.db
+            .select('SELECT book_key FROM shelf_places')
+            .single['book_key'],
+        key);
+    expect(app.db.db.select('SELECT shelf FROM shelf_cabinets').single['shelf'],
+        'comic');
+    final pending = (await draft(
+            'bookshelf_organize',
+            {
+              'changes': [add]
+            },
+            scope: other))
+        .single;
+    app.db.db.execute("UPDATE shelf_cabinets SET name='另一柜',name_key='另一柜'");
+    await expectLater(apply(pending, scope: other), throwsFormatException);
+    expect(app.db.db.select('SELECT * FROM shelf_places'), hasLength(1));
+  });
+
+  test(
+      'non-atomic cabinet, folder and individual memberships can be confirmed separately',
+      () async {
+    const cabinet = {'name': '书柜A', 'shelf': 'comic'};
+    const folder = {...cabinet, 'folderName': '文件夹"一'};
+    final plans = await draft('bookshelf_organize', {
+      'changes': [
+        {...cabinet, 'action': 'createCabinet'},
+        {...folder, 'action': 'createCabinetFolder'},
+        for (final k in [key, other])
+          {...folder, 'action': 'addToCabinet', 'bookKey': k},
+      ]
+    });
+    expect(plans, hasLength(4));
+    expect(plans[1]['title'], '新建柜内文件夹');
+    expect(plans[1]['after'], contains(jsonEncode(folder['folderName'])));
+    await apply(plans.first);
+    expect(app.db.db.select('SELECT * FROM shelf_series'), isEmpty);
+    await apply(plans[1]);
+    expect(app.db.db.select('SELECT * FROM shelf_places'), isEmpty);
+    await apply(plans[3]);
+    await apply(plans[2]);
+    expect(app.db.db.select('SELECT * FROM shelf_series'), hasLength(1));
+    expect(
+        app.db.db
+            .select('SELECT * FROM shelf_places WHERE series_id IS NOT NULL'),
+        hasLength(2));
+  });
+
+  test(
+      'attached book may file itself in a missing cabinet folder without empty creation rights',
+      () async {
+    const tool = 'bookshelf_organize';
+    const add = {'action': 'addToCabinet', 'name': '专题', 'folderName': '文集'};
+    for (final change in [
+      {...add, 'action': 'createCabinetFolder'},
+      {...add, 'bookKey': other}
+    ]) {
+      await expectLater(
+          draft(
+              tool,
+              {
+                'changes': [change]
+              },
+              scope: key),
+          throwsFormatException);
+    }
+    final plan = (await draft(
+            tool,
+            {
+              'changes': [add]
+            },
+            scope: key))
+        .single;
+    expect(plan['after'], contains('文集'));
+    await apply(plan, scope: key);
+    final next = (await draft(
+            tool,
+            {
+              'changes': [
+                {...add, 'folderName': '新位置'}
+              ]
+            },
+            scope: key))
+        .single;
+    expect(next['title'], '柜内移动');
+    expect(next['after'], contains('文件夹 "文集" → 文件夹 "新位置"'));
+    await apply(next, scope: key);
+    final row = app.db.db.select('''SELECT p.book_key,s.name FROM shelf_places p
+      JOIN shelf_series s ON p.series_id=s.id''').single;
+    expect(row['book_key'], key);
+    expect(row['name'], '新位置');
+  });
+
+  test('single moves check shelf and distinguish only matching editions',
+      () async {
+    const tool = 'bookshelf_organize';
+    const move = {'action': 'move', 'name': '新组', 'shelf': 'comic'};
+    const ungroup = {'action': 'ungroup', 'shelf': 'comic'};
+    for (final change in [move, ungroup]) {
+      await expectLater(
+          draft(
+              tool,
+              {
+                'changes': [
+                  {...change, 'shelf': 'book'}
+                ]
+              },
+              scope: key),
+          throwsFormatException);
+      final item = (await draft(
+              tool,
+              {
+                'changes': [change]
+              },
+              scope: key))
+          .single;
+      expect(item['title'], contains('云帆'));
+      expect(item['title'], contains('CBZ'));
+      expect(item['title'], isNot(contains('版本 ')));
+      expect(item['title'], isNot(contains('md5:')));
+    }
+    app.db.db.execute("UPDATE books SET title='同名',author=' '");
+    final plans = await draft(tool, {
+      'changes': [
+        {...move, 'bookKey': key},
+        {...ungroup, 'bookKey': other}
+      ]
+    });
+    for (final plan in plans) {
+      expect(plan['title'], contains('版本 '));
+      expect(plan['title'], isNot(contains('""')));
+      expect(plan['title'], isNot(contains('md5:')));
+      await apply(plan);
+    }
+    expect(plans.first['title'], isNot(plans.last['title']));
+    expect(app.db.getBook(key)!.record.groupKey,
+        SyncKeyBuilder.groupKey(id: 1, name: '新组'));
+    expect(app.db.getBook(other)!.record.groupKey, 'group:root');
+  });
+
   test(
       'each book is confirmed independently, reuses folder, refuses stale moves and nonempty removal',
       () async {

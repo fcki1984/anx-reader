@@ -87,7 +87,7 @@ it('bounds concurrent work, verifies missing receipts, and polls a lost commit i
     inflight++;
     peak = Math.max(peak, inflight);
     progress({ loaded: part.size, elapsedMs: 1, complete: true });
-    if (inflight === 3) release();
+    if (inflight === 2) release();
     await firstWave;
     inflight--;
     if (index === 5 && sent[index] === 1) throw new client.ApiError(503, 'request_failed', 'offline');
@@ -103,7 +103,7 @@ it('bounds concurrent work, verifies missing receipts, and polls a lost commit i
   expect(commits).toBe(0);
   // Only an explicit retry can send the missing part.
   const result = await task.send(file, signal(), (p) => updates.push(p));
-  expect(peak).toBe(3);
+  expect(peak).toBe(2);
   expect(sent).toEqual([1, 1, 1, 1, 1, 2]);
   expect(commits).toBe(1);
   expect(lookups).toBe(5);
@@ -119,6 +119,62 @@ it('bounds concurrent work, verifies missing receipts, and polls a lost commit i
   expect(reader).not.toHaveBeenCalled();
 });
 
+it('opens one 8 MB book as four checked parallel parts, accepting out-of-order receipts', async () => {
+  const blocks = [1, 2, 3, 4].map((n) => new Uint8Array(2_000_000).fill(n));
+  const file = fileFrom(blocks, '分块.epub');
+  const task = new UploadTask(file, target);
+  const hashes = blocks.map(hash);
+  const accepted: number[] = [];
+  const status = (state = 'uploading') => ({
+    ...manifest(task, state, accepted.map((index) => ({ index, sha256: hashes[index] }))),
+    chunkSize: 2_000_000,
+  });
+  let commits = 0;
+  vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
+    if (init.method === 'PUT') {
+      expect(JSON.parse(String(init.body))).toEqual({
+        ...target, fileName: file.name, sizeBytes: 8_000_000, chunkSize: 2_000_000,
+      });
+      return Response.json(status());
+    }
+    expect(path).toBe('/api/uploads/' + task.record.id + '/commit');
+    expect(accepted).toEqual([1, 2, 3, 0]);
+    commits++;
+    return Response.json({ ...status('completed'), result: { bookKey: 'book:2' } });
+  });
+  let done!: () => void;
+  const last = new Promise<void>((resolve) => { done = resolve; });
+  const send = vi.spyOn(client, 'uploadFile').mockImplementation(async (path, part, headers, progress) => {
+    const index = Number(path.split('/').pop());
+    expect(part.size).toBe(2_000_000);
+    expect(headers['X-Anx-Chunk-Sha256']).toBe(hashes[index]);
+    expect(hash(new Uint8Array(await part.arrayBuffer()))).toBe(hashes[index]);
+    progress({ loaded: part.size, elapsedMs: 1, complete: true });
+    if (index === 0) await last;
+    accepted.push(index);
+    if (index === 3) done();
+    return status();
+  });
+  const progress: Transfer[] = [];
+  await task.send(file, signal(), (p) => progress.push(p));
+  expect(commits).toBe(1);
+  expect(send).toHaveBeenCalledTimes(4);
+  expect(progress.some((p) => p.sent === file.size && p.received < file.size)).toBe(true);
+  expect(progress.at(-1)).toMatchObject({ sent: file.size, received: file.size, transferred: file.size });
+});
+
+it('refuses to upload with a stale server part size or a corrupt cloud manifest', async () => {
+  const file = fileFrom([new Uint8Array(1_000_000)]);
+  const task = new UploadTask(file, target);
+  const post = vi.spyOn(client, 'uploadFile');
+  vi.stubGlobal('fetch', async (path: string) => path === '/api/uploads'
+    ? Response.json({ records: [{ ...task.record, chunkSize: 499_999, state: 'uploading', receivedBytes: 0 }] })
+    : Response.json(manifest(task)));
+  await expect(availableUploads()).rejects.toMatchObject({ code: 'invalid_receipt' });
+  await expect(task.send(file, signal(), vi.fn())).rejects.toMatchObject({ code: 'invalid_receipt' });
+  expect(post).not.toHaveBeenCalled();
+});
+
 it('rechecks all acknowledged slices after refresh and never splices a same-name, equal-size different file', async () => {
   const file = fileFrom([zeroes, zeroes, new Uint8Array([3])]);
   const task = new UploadTask(file, target, '原文件夹');
@@ -126,7 +182,9 @@ it('rechecks all acknowledged slices after refresh and never splices a same-name
     { index: 2, sha256: hash(new Uint8Array([3])) },
     { index: 0, sha256: blockHash },
   ];
-  const saved = { ...task.record, state: 'uploading', receivedBytes: chunkSize + 1 };
+  // A pre-upgrade task has no chunkSize field. New uploads of this same
+  // size would use 4 MiB, but these old hashes refer to 8 MiB slices.
+  const saved = { ...task.record, chunkSize: undefined, state: 'uploading', receivedBytes: chunkSize + 1 };
   const events: string[] = [];
   vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
     if (path === '/api/uploads') return Response.json({ records: [saved] });
@@ -214,7 +272,7 @@ it('uses a single small-file POST and looks up the direct receipt before any ret
   ).rejects.toMatchObject({ code: 'chunk_conflict' });
 });
 
-it('shares three slots across files, drops queued aborted work, and releases every slot', async () => {
+it('shares three preparation slots, drops queued aborted work, and releases every slot', async () => {
   const start = vi.fn();
   const controller = new AbortController();
   const transfers = Array.from({ length: 3 }, () =>
@@ -271,11 +329,12 @@ it('retries the same small-file ID if an interrupted direct stream disappears du
   expect(result.bookKey).toBe('accepted');
 });
 
-it('opens a selection beyond 2 GiB only in 8 MiB slices and aborts in-flight parts without committing', async () => {
+it('opens a selection beyond 2 GiB in bounded slices and aborts in-flight parts without committing', async () => {
+  const chunkSize = 16 * 1024 ** 2;
   const file = fileFrom([zeroes]);
   Object.defineProperty(file, 'size', { value: 2 ** 31 + chunkSize });
   const piece = file.slice(0, chunkSize);
-  // Model 257 reads of the same block without allocating or hashing 2 GiB in CI.
+  // Model 129 reads of the same block without allocating or hashing 2 GiB in CI.
   const read = vi.spyOn(piece, 'arrayBuffer').mockResolvedValue(new ArrayBuffer(chunkSize));
   vi.spyOn(crypto.subtle, 'digest').mockResolvedValue(new ArrayBuffer(32));
   const whole = vi.spyOn(file, 'arrayBuffer').mockRejectedValue(new Error('whole file was copied'));
@@ -283,7 +342,7 @@ it('opens a selection beyond 2 GiB only in 8 MiB slices and aborts in-flight par
   const task = new UploadTask(file, target);
   const controller = new AbortController();
   const control = vi.fn(async (_url: string, init: RequestInit) =>
-    init.method === 'DELETE' ? Response.json({ cancelled: true }) : Response.json(manifest(task)),
+    init.method === 'DELETE' ? Response.json({ cancelled: true }) : Response.json({ ...manifest(task), chunkSize }),
   );
   vi.stubGlobal('fetch', control);
   const parts = vi
@@ -295,7 +354,7 @@ it('opens a selection beyond 2 GiB only in 8 MiB slices and aborts in-flight par
         ),
     );
   const sending = task.send(file, controller.signal, vi.fn());
-  await vi.waitFor(() => expect(parts).toHaveBeenCalledTimes(3));
+  await vi.waitFor(() => expect(parts).toHaveBeenCalledTimes(2));
   controller.abort();
   await expect(sending).rejects.toMatchObject({ name: 'AbortError' });
   await task.discard();
@@ -307,7 +366,6 @@ it('opens a selection beyond 2 GiB only in 8 MiB slices and aborts in-flight par
   expect(slice.mock.calls.slice(count)).toEqual([
     [0, chunkSize],
     [chunkSize, 2 * chunkSize],
-    [2 * chunkSize, 3 * chunkSize],
   ]);
   expect(whole).not.toHaveBeenCalled();
   expect(control.mock.calls.map((args) => args[1].method)).toEqual(['PUT', 'DELETE']);

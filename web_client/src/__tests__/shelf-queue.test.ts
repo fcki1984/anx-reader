@@ -7,7 +7,7 @@ import { api, ApiError } from '../api/client';
 import type { CloudBook } from '../api/types';
 import { clearShelfImports, shelfImports } from '../api/shelfImports';
 import { mockWebLocks } from './uploadLocks';
-import { chunkSize, chunkThreshold, uploadScope } from '../api/uploadTasks';
+import { chunkSize, uploadScope } from '../api/uploadTasks';
 
 const destination = { view: 'book' as const, folder: '甲文件夹', destination: 'group:a' };
 const file = (name: string) => new File(['本书'], name + '.epub');
@@ -26,7 +26,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('stays live between routes, shares a three-file budget, and pauses, resumes and cancels individual files', async () => {
+it('shares the initial two upload streams between routes, pauses, resumes and cancels individual files', async () => {
   const started = new Map<string, () => void>();
   const calls: string[] = [];
   let active = 0,
@@ -62,8 +62,8 @@ it('stays live between routes, shares a three-file budget, and pauses, resumes a
   );
   const queue = createQueue();
   queue.add(['a', 'b', 'c', 'd', 'e'].map(file), destination, []);
-  await vi.waitFor(() => expect(started.size).toBe(3));
-  expect(peak).toBe(3);
+  await vi.waitFor(() => expect(started.size).toBe(2));
+  expect(peak).toBe(2);
   const items = queue.getSnapshot().rows;
   expect(createQueue()).toBe(queue);
   expect(items[0]).toMatchObject({ sent: 2, received: 0, phase: 'uploading' });
@@ -72,10 +72,12 @@ it('stays live between routes, shares a three-file budget, and pauses, resumes a
   expect(queue.getSnapshot().rows.every((r) => r.phase === 'paused')).toBe(true);
   queue.cancel([items[4]]);
   queue.resume(items);
-  await vi.waitFor(() => expect(started.size).toBe(3));
+  await vi.waitFor(() => expect(started.size).toBe(2));
   expect(report).not.toHaveBeenCalled();
-  expect(peak).toBe(3);
+  expect(peak).toBe(2);
   started.get('a.epub')!();
+  await vi.waitFor(() => expect(started.has('c.epub')).toBe(true));
+  started.get('b.epub')!();
   await vi.waitFor(() => expect(started.has('d.epub')).toBe(true));
   for (const submit of started.values()) submit();
   await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
@@ -131,8 +133,8 @@ it('keeps a stale or revoked device from starting queued files, publishing resul
       return outcome('late');
     });
   queue.add(['a', 'b', 'c', 'd', 'e'].map(file), destination, []);
-  await vi.waitFor(() => expect(active.filter((s) => s.aborted)).toHaveLength(3));
-  expect(post).toHaveBeenCalledTimes(3);
+  await vi.waitFor(() => expect(active.filter((s) => s.aborted)).toHaveLength(2));
+  expect(post).toHaveBeenCalledTimes(2);
   expect(queue.getSnapshot().rows).toHaveLength(0);
   expect(report).not.toHaveBeenCalled();
   expect(createQueue()).not.toBe(queue);
@@ -146,7 +148,7 @@ it('restores only pending records, never posts on reload, and discards a cancell
   const saved = {
     id,
     fileName: '补件.cbz',
-    sizeBytes: chunkThreshold,
+    sizeBytes: 4 * chunkSize,
     receivedBytes: chunkSize,
     state: 'uploading',
     target: { purpose: 'import', repairKey: 'md5:original' },
@@ -178,7 +180,7 @@ it.each(['refresh', 'retry'])(
     const tab = (i: number) => shelfImports(clients[i], report, String);
     const id = '1'.repeat(32);
     const created = '2026-12-29T11:00:00+08:00';
-    const file = new NodeFile([new Uint8Array(chunkThreshold)], '本书.epub') as unknown as File;
+    const file = new NodeFile([new Uint8Array(4 * chunkSize)], '本书.epub') as unknown as File;
     const target = { purpose: 'import', groupKey: destination.destination, groupCreatedAt: created };
     const key = uploadScope() + id;
     const saved = {
@@ -246,7 +248,7 @@ it.each(['refresh', 'retry'])(
       const previousLocks = new Set(held);
       const requests = control.mock.calls.length;
       const sends = vi.mocked(transport.uploadFile).mock.calls.length;
-      const reselected = new NodeFile([new Uint8Array(chunkThreshold)], file.name, {
+      const reselected = new NodeFile([new Uint8Array(4 * chunkSize)], file.name, {
         lastModified: file.lastModified,
       }) as unknown as File;
       fresh.add([reselected], { ...destination, groupCreatedAt: created }, []);

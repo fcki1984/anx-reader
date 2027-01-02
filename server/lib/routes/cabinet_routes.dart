@@ -168,7 +168,7 @@ class CabinetRoutes {
     }
     final name = _text(body['name']).trim();
     final key = name.toLowerCase();
-    if (folder == null && const {'全部', '未分柜'}.contains(name))
+    if (folder == null && ShelfCabinets.reservedNames.contains(name))
       throw const _Duplicate();
     final table = folder == null ? 'shelf_cabinets' : 'shelf_series';
     final owner = folder == null ? 'shelf' : 'cabinet_id';

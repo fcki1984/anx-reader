@@ -266,8 +266,9 @@ it('preserves long public links and checks the entire URL before displaying them
 it('keeps proposals read-only and omits the disclosure on other roles', () => {
   const proposal: ToolReceipt = { name: 'create_book_note', status: 'success', requiresConfirmation: true };
   act(() => root.render(<ToolSteps steps={[proposal]} />));
-  expect(summary()).toBe('写笔记 · 等待确认');
-  expect(container.textContent).toContain('待确认提议');
+  expect(summary()).toBe('写笔记 · 已生成提议');
+  expect(container.textContent).toContain('生成 1 条提议');
+  expect(container.textContent).not.toContain('等待确认');
   expect(container.querySelector('button, form')).toBeNull();
   act(() =>
     root.render(
@@ -292,8 +293,8 @@ it('distinguishes unchanged entries from proposals still requiring confirmation'
   expect(details()?.textContent).toContain('3 项已是目标状态');
   expect(details()?.textContent).not.toContain('待确认');
   act(() => root.render(<ToolSteps steps={[{ ...tool, requiresConfirmation: true, count: 2 }]} />));
-  expect(summary()).toBe('调整标签 · 等待确认');
-  expect(details()?.textContent).toContain('2 条待确认提议');
+  expect(summary()).toBe('调整标签 · 已生成提议');
+  expect(details()?.textContent).toContain('2 条提议');
   expect(details()?.textContent).toContain('3 项已是目标状态');
 });
 
